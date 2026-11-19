@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+from core.policy import PolicyError
 from core.schemas import Capability
 from inspector.backends import (
     RecordedBehavior,
@@ -26,6 +27,7 @@ from inspector.backends import (
 from inspector.diff import compute_diff
 from inspector.probes import build_probes
 from inspector.static import artifact_digest, declared_capabilities
+from inspector.suggest import render_policy_yaml
 
 
 def load_recording(path: str | Path) -> RecordedBehavior:
@@ -94,6 +96,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--digest", default=None, help="Artefakt sha256 (verilmezse dosya özeti)")
     parser.add_argument("--digest-file", default=None, help="Özeti hesaplanacak dosya(lar), virgülle")
     parser.add_argument("--out", required=True, help="Manifest JSON çıktı yolu")
+    parser.add_argument(
+        "--suggest",
+        default=None,
+        metavar="YOL",
+        help="Politika taslağı YAML çıktı yolu (manifestten üretilir)",
+    )
     args = parser.parse_args(ours)
 
     backend = build_backend(args, rest)
@@ -111,6 +119,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     manifest, result = run_inspection(backend, artifact=args.artifact, digest=digest)
 
+    suggest_path: Path | None = None
+    if args.suggest:
+        suggest_path = Path(args.suggest)
+        try:
+            suggested_yaml = render_policy_yaml(manifest)
+        except PolicyError as exc:
+            # Kanıt kaybı olmasın: inceleme çıktısı (manifest) yine yazılır.
+            print(f"inspector: uyarı: politika taslağı üretilemedi: {exc}", file=sys.stderr)
+            suggest_path = None
+        else:
+            suggest_path.parent.mkdir(parents=True, exist_ok=True)
+            suggest_path.write_text(suggested_yaml, encoding="utf-8")
+            manifest.suggested_policy = args.suggest
+
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
@@ -119,6 +141,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     print(f"manifest: {out_path}")
+    if suggest_path is not None:
+        print(f"politika taslağı: {suggest_path}")
     print(f"araç sayısı: {len(manifest.declared) + len(manifest.undeclared)} gözlem, {len(manifest.findings)} bulgu")
     for finding in manifest.findings:
         print(f"  [{finding.severity.upper():8}] {finding.id}: {finding.title} ({finding.capability.target if finding.capability else '-'})")

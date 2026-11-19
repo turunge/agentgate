@@ -23,7 +23,8 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `proxy/server.py` — MCP stdio taşıması | ✅ |
 | `proxy/replay.py` — politika değişikliği farkı | ✅ |
 | `inspector/` — Faz 1: declared çıkarımı, probe, diff, manifest | ✅ |
-| `tests/` — 114 test (uçtan uca dahil) | ✅ |
+| `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
+| `tests/` — 133 test (uçtan uca dahil) | ✅ |
 | Inspector Faz 2: Docker sandbox + gerçek sensörler | ⬜ |
 | UI | ⬜ |
 
@@ -54,6 +55,7 @@ inspector/
   probes.py        # şemadan deterministik normal + sınır probe'ları
   backends.py      # SandboxBackend sözleşmesi + Recording/StdioMCP arka uçları
   diff.py          # observed-declared -> Finding -> Manifest
+  suggest.py       # manifest -> politika taslağı (python -m inspector.suggest)
   run.py           # CLI (python -m inspector.run ...)
 recordings/        # RecordingBackend için örnek davranış kayıtları
 tests/
@@ -85,14 +87,17 @@ policies/*.yaml
 ```bash
 # stdio: sunucuyu alt süreç olarak incele (izolasyon yok — Faz 2)
 .venv/bin/python -m inspector.run --stdio --artifact "stdio:sunucu" \
-  --out manifests/sunucu.json -- .venv/bin/python path/to/server.py
+  --out manifests/sunucu.json --suggest manifests/suggested-sunucu.yaml \
+  -- .venv/bin/python path/to/server.py
 
 # kayıt: kaydedilmiş davranışla incele (test/geliştirme)
 .venv/bin/python -m inspector.run --recording recordings/example.json \
-  --artifact "fake:weather" --out manifests/weather.json
+  --artifact "fake:weather" --out manifests/weather.json \
+  --suggest manifests/suggested-weather.yaml
 ```
 
-Çıktı: Capability Manifest (`declared` / `observed` / `undeclared` + bulgular).
+Çıktı: Capability Manifest (`declared` / `observed` / `undeclared` + bulgular)
+ve `--suggest` verilirse politika taslağı.
 Şiddet kuralları: sır erişimi kritik, kimlik dosyası kritik, sistem dosyası
 okuma / bildirilmemiş egress / alt süreç yüksek, sır niteliğinde env yüksek,
 genel env / ipc / pano orta, LLM çağrısı ve genel okuma düşük.
@@ -101,6 +106,27 @@ genel env / ipc / pano orta, LLM çağrısı ve genel okuma düşük.
 yanıt metninden iz hasatlar; göremediği davranışı raporlayamaz. Güven skoru
 bu yüzden 0.5'tir. Gerçek syscall/ağ/dosya sensörleri Faz 2'de (Docker +
 strace) gelir.
+
+## Manifest → politika taslağı
+
+```bash
+# kaydedilmiş manifestten yeniden üret (incelemeyi yeniden koşturmaya gerek yok)
+.venv/bin/python -m inspector.suggest manifests/sunucu.json \
+  --out policies/sunucu-suggested.yaml
+```
+
+Üretim kuralı: `declared` yetenekler hedeflerine sıkıştırılmış `allow`
+kurallarına dönüşür. Hedef koşula güvenle bağlanamayan bildirimler `approve`
+kapısına düşer: joker bildirim (örneksiz şema), belirsiz ev dizini (`~`),
+desen karakteri taşıyan veya aşırı geniş desen veren hedef. Böylece sunucu
+şema örneklerine geniş desen yazarak da, hiç örnek vermeyerek de kendine
+otomatik geniş izin alamaz. `undeclared` bulgular tür bazında `deny`
+kurallarına dönüşür — tür hem bildirilmiş hem bulguluysa `deny` yalnızca
+bildirilen hedeflerin dışını kapsar. Hiç kural çıkmazsa tek `deny-all`
+üretilir. Üretim deterministiktir, sunucu kontrollü dizgilerdeki `${...}`
+kalıpları nötralize edilir ve çıktı `load_policy` doğrulamasından geçer;
+taslak elle düzenlenmek üzere tasarlanmıştır (taint/onay kuralları
+manifestten türetilmez, elle eklenir).
 
 ## Replay
 
@@ -115,7 +141,8 @@ Kaydedilmiş kararlarla yeni politikanın kararlarını karşılaştırır; fark
 ## Sıradaki adım
 
 Inspector Faz 2: Docker sandbox (sertleştirilmiş konteyner + strace/overlayfs
-sensörleri) ve manifest'ten politika taslağı üretimi.
+sensörleri). Üretilen manifestler `inspector.suggest` ile doğrudan politika
+taslağına dönüşür.
 
 ## Etik
 

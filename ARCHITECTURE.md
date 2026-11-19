@@ -192,6 +192,37 @@ docker run --rm \
 - Egress allowlist: yalnızca probe sırasında açıkça izin verilen host'lar.
 - Ana makinede asla çalıştırılmaz; ayrı VM ikinci savunma hattı.
 
+### 5.3 Karar kaydı — manifest → politika taslağı üretimi (2026-11-20)
+
+**Karar:** `inspector/suggest.py` manifestten deterministik politika taslağı üretir:
+`declared` yetenekler hedeflerine sıkıştırılmış `allow` kurallarına dönüşür. Hedef
+koşula güvenle bağlanamayan bildirimler — joker (`*:arac`, örneksiz şema ürünü),
+belirsiz ev dizini (`~`, `~kullanici`), desen karakteri taşıyan veya aşırı geniş
+desen veren hedef, çözümlenemeyen host, koşul yaprağı olmayan tür — `approve`
+kapısına düşer. `undeclared` bulgular tür bazında `deny` kurallarına dönüşür;
+bulgu hedefleri gerekçeye gömülür; tür hem bildirilmiş hem bulguluysa `deny`
+yalnızca bildirilen hedeflerin dışını kapsar (meşru `allow` ayakta kalır). Hiç
+kural çıkmazsa tek `deny-all` üretilir. Sunucu kontrollü dizgilerdeki `${...}`
+kalıpları nötralize edilir; üretim `load_policy` doğrulama kapısından geçer;
+taslak üretilemezse inceleme çıktısı (manifest) yine yazılır.
+
+**Gerekçe:** fail-closed duruş (default deny ×3) korunurken bildirilen yüzey
+çalışır kalır. Bağımsız denetim iki kritik bulgu verdikten sonra duruş
+sıkılaştırıldı: (1) çıplak `~` hedefi `path.matches: "**"` üretip her yola izin
+veriyordu — kapı artık ham hedefe değil üretilen desene bakar; (2) örneksiz şema
+joker bildirime dönüşüp tür geneli allow alıyordu — desen yazan approve'a
+düşerken hiç örnek vermeyen daha geniş izin alıyordu; jokerler artık approve
+kapısında, böylece en hazır saldırı yolu (hiçbir şey bildirmemek) en geniş izni
+veren yol olmaktan çıktı.
+
+**Reddedilen alternatifler:** joker bildirimler için kapsamsız allow + daraltma
+notu (denetimde örneksiz şemaya tür geneli izin verdi); bulgu başına hedef-bazlı
+deny (karar günlüğünde iz bırakmaz ve yüzey çakışmasında meşru allow'u öldürür);
+proc.exec için komut listesi kuralı (DSL'de `command.in [liste]` yaprağı yok;
+allow operatörün `--allowlist`'ine bağlıdır, bildirilen hedefler gerekçede
+belirtilir); yalnızca `--suggest` bayrağı (kayıtlı manifestten yeniden üretim
+yapılamaz — Faz 2 Docker manifestleri için bağımsız CLI gerekli).
+
 ---
 
 ## 6. Runtime plane — çağrı başına akış
