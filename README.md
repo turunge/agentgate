@@ -22,8 +22,9 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `proxy/events.py` — hash-chain'li JSONL olay kaydı | ✅ |
 | `proxy/server.py` — MCP stdio taşıması | ✅ |
 | `proxy/replay.py` — politika değişikliği farkı | ✅ |
-| `tests/` — 91 test (uçtan uca dahil) | ✅ |
-| Inspector (Docker sandbox) | ⬜ |
+| `inspector/` — Faz 1: declared çıkarımı, probe, diff, manifest | ✅ |
+| `tests/` — 114 test (uçtan uca dahil) | ✅ |
+| Inspector Faz 2: Docker sandbox + gerçek sensörler | ⬜ |
 | UI | ⬜ |
 
 ## Çalıştırma
@@ -47,6 +48,14 @@ proxy/
   core.py          # tools/call kesme, karar, taint, redaksiyon
   events.py        # ULID, hash-chain, JSONL
   server.py        # stdio köprüsü (python -m proxy.server ... -- <mcp server>)
+  replay.py        # kaydedilmiş oturumu yeni politikayla yeniden değerlendir
+inspector/
+  static.py        # araç tanımlarından declared capability çıkarımı
+  probes.py        # şemadan deterministik normal + sınır probe'ları
+  backends.py      # SandboxBackend sözleşmesi + Recording/StdioMCP arka uçları
+  diff.py          # observed-declared -> Finding -> Manifest
+  run.py           # CLI (python -m inspector.run ...)
+recordings/        # RecordingBackend için örnek davranış kayıtları
 tests/
   test_policy.py      # 13 senaryo + semantik testleri
   test_normalize.py
@@ -71,6 +80,28 @@ policies/*.yaml
   -- python path/to/mcp_server.py
 ```
 
+## Inspector
+
+```bash
+# stdio: sunucuyu alt süreç olarak incele (izolasyon yok — Faz 2)
+.venv/bin/python -m inspector.run --stdio --artifact "stdio:sunucu" \
+  --out manifests/sunucu.json -- .venv/bin/python path/to/server.py
+
+# kayıt: kaydedilmiş davranışla incele (test/geliştirme)
+.venv/bin/python -m inspector.run --recording recordings/example.json \
+  --artifact "fake:weather" --out manifests/weather.json
+```
+
+Çıktı: Capability Manifest (`declared` / `observed` / `undeclared` + bulgular).
+Şiddet kuralları: sır erişimi kritik, kimlik dosyası kritik, sistem dosyası
+okuma / bildirilmemiş egress / alt süreç yüksek, sır niteliğinde env yüksek,
+genel env / ipc / pano orta, LLM çağrısı ve genel okuma düşük.
+
+**Faz 1 sınırları (bilinçli):** stdio arka ucu süreci izole etmez ve yalnızca
+yanıt metninden iz hasatlar; göremediği davranışı raporlayamaz. Güven skoru
+bu yüzden 0.5'tir. Gerçek syscall/ağ/dosya sensörleri Faz 2'de (Docker +
+strace) gelir.
+
 ## Replay
 
 ```bash
@@ -83,9 +114,8 @@ Kaydedilmiş kararlarla yeni politikanın kararlarını karşılaştırır; fark
 
 ## Sıradaki adım
 
-Inspector: Docker sandbox + declared/observed capability diff → Manifest.
-V1 kabul kriteri karşılandı: 7 olaylık senaryo uçtan uca `deny` üretiyor,
-olay zinciri doğrulanıyor ve aynı politikayla replay sıfır fark veriyor.
+Inspector Faz 2: Docker sandbox (sertleştirilmiş konteyner + strace/overlayfs
+sensörleri) ve manifest'ten politika taslağı üretimi.
 
 ## Etik
 
