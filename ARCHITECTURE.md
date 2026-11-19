@@ -191,6 +191,44 @@ docker run --rm \
 - Docker socket **asla** mount edilmez.
 - Egress allowlist: yalnızca probe sırasında açıkça izin verilen host'lar.
 - Ana makinede asla çalıştırılmaz; ayrı VM ikinci savunma hattı.
+- Bu kurulumda gVisor (runsc) yok: runc kullanılır ve manifest'e
+  `runtime: docker/runc` olarak yazılır.
+
+### 5.4 Karar kaydı — Docker sandbox + strace sensörü, Faz 2a (2026-11-20)
+
+**Karar:** `inspector/docker.py` sunucuyu §5.2 sertleştirmesiyle konteynerde
+çalıştırır; yetenek kanıtı yalnızca gerçek syscall'lardan gelir
+(`inspector/sensors.py` saf ayrıştırıcı: openat/open/creat → fs.read/fs.write
+bayraklara göre, execve → proc.exec, connect → net.egress, bind →
+net.listen, AF_UNIX → ipc). Hostname kanıtı sahte-DNS iledir: bilinen host
+adlarının her birine ÖZGÜN sentinel IP (10.255.255.x) konteynerin
+/etc/hosts dosyasına yazılır; ağ kapalı olduğundan bağlantı denemesi
+ENETUNREACH ile başarısız olur ama strace hedefi kaydeder ve sensör IP'yi
+host adına geri çözer. Pid'siz execve incelemenin kendi komutudur, yok
+sayılır (sunucunun alt süreçleri `[pid N]` önekiyle gelir). Güven skoru
+0.8; manifest'in `sandbox` alanı doldurulur.
+
+**Gerekçe:** macOS Docker Desktop'ta host-side ptrace imkânsızdır — strace
+konteyner içinde çalışmak zorundadır. Faz 1'in yanıt-metni hasadı sahte
+kolaydı (sunucu neyi istediğini yazmıyorsa görünmezdi); strace denenen
+her eylemi, başarısız bile olsa, kaydeder.
+
+**Bilinen kör noktalar / gürültü atfı:** ham IP'ye bağlanan sunucu
+yakalanamaz (sahte-DNS yalnız bilinen adları çözer); exec edilen araçların
+musl ad-çözümlemesi /etc/passwd ve /etc/group okur (yan etki — kayıtlı
+kalır, muhafazakâr yön); tools/call engellenirse readline bloklar (stdio
+arka ucuyla aynı sınırlama).
+
+**Reddedilen alternatifler:** LD_PRELOAD libc shim'i (getaddrinfo'da
+hostname yakalar ama musl/alpine için C shim bakımı ağır); eBPF/Tracee
+(yol haritasında stretch, ayrıcalık ister); yanıt-metni hasadına devam
+(izolasyonsuz ve sahte kolay). Docker entegrasyon testleri
+`AGENTGATE_DOCKER_TESTS=1` ile kapılıdır — Stop kancasının 15 saniyelik
+pytest bütçesi ve ilk imge inşası nedeniyle; sensör ayrıştırıcısı saf
+olduğundan sözleşmeleri varsayılan pakette kilitlenir. İmaj
+`docker build -t agentgate-sandbox:latest docker/` ile kurulur
+(python:3.12-alpine + strace); otomatik pull asla yapılmaz,
+`ensure_image` yalnız denetler.
 
 ### 5.3 Karar kaydı — manifest → politika taslağı üretimi (2026-11-20)
 

@@ -20,7 +20,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
-from core.schemas import Capability
+from core.schemas import Capability, SandboxInfo
 from inspector.probes import Probe
 
 PROBE_MARKER_HOST = "agentgate-probe.example.com"
@@ -35,10 +35,31 @@ class InspectionResult:
 
 
 class SandboxBackend:
-    """Artefaktı çalıştırıp gözlenen yetenekleri döndüren arka uç sözleşmesi."""
+    """Artefaktı çalıştırıp gözlenen yetenekleri döndüren arka uç sözleşmesi.
+
+    `sandbox`: varsa manifest'e yazılacak sandbox bilgisi (runtime/imaj/ağ).
+    `confidence`: arka ucun sensör kalitesine dayalı güven skoru.
+    """
+
+    sandbox: SandboxInfo | None = None
+    confidence: float = 0.5
 
     def inspect(self, probes: Sequence[Probe]) -> InspectionResult:
         raise NotImplementedError
+
+
+def send_jsonrpc(process: subprocess.Popen, message: dict[str, Any]) -> dict[str, Any] | None:
+    """stdio JSON-RPC çizgi protokolü üzerinden tek mesaj yazar ve yanıtı okur."""
+    assert process.stdin is not None and process.stdout is not None
+    process.stdin.write(json.dumps(message) + "\n")
+    process.stdin.flush()
+    line = process.stdout.readline()
+    if not line:
+        return None
+    try:
+        return json.loads(line)
+    except json.JSONDecodeError:
+        return None
 
 
 @dataclass
@@ -95,16 +116,7 @@ class StdioMCPBackend(SandboxBackend):
         self.timeout = timeout
 
     def _send(self, process: subprocess.Popen, message: dict[str, Any]) -> dict[str, Any] | None:
-        assert process.stdin is not None and process.stdout is not None
-        process.stdin.write(json.dumps(message) + "\n")
-        process.stdin.flush()
-        line = process.stdout.readline()
-        if not line:
-            return None
-        try:
-            return json.loads(line)
-        except json.JSONDecodeError:
-            return None
+        return send_jsonrpc(process, message)
 
     def inspect(self, probes: Sequence[Probe]) -> InspectionResult:
         result = InspectionResult()

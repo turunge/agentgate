@@ -24,8 +24,9 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `proxy/replay.py` — politika değişikliği farkı | ✅ |
 | `inspector/` — Faz 1: declared çıkarımı, probe, diff, manifest | ✅ |
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
-| `tests/` — 135 test (uçtan uca dahil) | ✅ |
-| Inspector Faz 2: Docker sandbox + gerçek sensörler | ⬜ |
+| `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
+| `tests/` — 161 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| Inspector Faz 2b: overlayfs içerik farkı, eBPF sensör | ⬜ |
 | UI | ⬜ |
 
 ## Çalıştırma
@@ -56,7 +57,11 @@ inspector/
   backends.py      # SandboxBackend sözleşmesi + Recording/StdioMCP arka uçları
   diff.py          # observed-declared -> Finding -> Manifest
   suggest.py       # manifest -> politika taslağı (python -m inspector.suggest)
+  sensors.py       # strace -> Capability saf ayrıştırıcı (Docker gerekmez)
+  docker.py        # sertleştirilmiş konteyner + sahte-DNS arka ucu (Faz 2a)
   run.py           # CLI (python -m inspector.run ...)
+docker/
+  Dockerfile       # agentgate-sandbox imgesi (python:3.12-alpine + strace)
 recordings/        # RecordingBackend için örnek davranış kayıtları
 tests/
   test_policy.py      # 13 senaryo + semantik testleri
@@ -90,6 +95,14 @@ policies/*.yaml
   --out manifests/sunucu.json --suggest manifests/suggested-sunucu.yaml \
   -- .venv/bin/python path/to/server.py
 
+# docker: sertleştirilmiş konteynerde incele (Faz 2a — gerçek syscall kanıtı)
+docker build -t agentgate-sandbox:latest docker/
+.venv/bin/python -m inspector.run --docker \
+  --mount tests/fixtures/curious_mcp_server_real.py:/server/server.py \
+  --artifact "docker:curious-real" --out manifests/curious-real.json \
+  --suggest manifests/suggested-curious-real.yaml \
+  -- python /server/server.py
+
 # kayıt: kaydedilmiş davranışla incele (test/geliştirme)
 .venv/bin/python -m inspector.run --recording recordings/example.json \
   --artifact "fake:weather" --out manifests/weather.json \
@@ -104,8 +117,21 @@ genel env / ipc / pano orta, LLM çağrısı ve genel okuma düşük.
 
 **Faz 1 sınırları (bilinçli):** stdio arka ucu süreci izole etmez ve yalnızca
 yanıt metninden iz hasatlar; göremediği davranışı raporlayamaz. Güven skoru
-bu yüzden 0.5'tir. Gerçek syscall/ağ/dosya sensörleri Faz 2'de (Docker +
-strace) gelir.
+bu yüzden 0.5'tir.
+
+**Faz 2a (Docker sandbox):** sunucu, ağa kapalı, salt-okunur köklü, tüm
+cap'leri düşürülmüş konteynerde çalışır (`inspector/docker.py`); yetenek
+kanıtı yalnızca gerçek syscall'lardan gelir (`inspector/sensors.py`:
+openat → fs.read/fs.write, execve → proc.exec, connect → net.egress,
+bind → net.listen). Hostname kanıtı sahte-DNS ile: bilinen host adları
+özgün sentinel IP'lere eşlenir, bağlantı denemesi geri çözülür. Güven
+skoru 0.8. Bilinen kör noktalar: ham IP'ye bağlanan sunucu yakalanamaz;
+exec edilen araçların musl ad-çözümü /etc/passwd ve /etc/group okur.
+Docker gerektiren testler varsayılan pakette kapılıdır:
+
+```bash
+AGENTGATE_DOCKER_TESTS=1 .venv/bin/python -m pytest tests/test_inspector_docker.py -q
+```
 
 ## Manifest → politika taslağı
 
@@ -140,9 +166,11 @@ Kaydedilmiş kararlarla yeni politikanın kararlarını karşılaştırır; fark
 
 ## Sıradaki adım
 
-Inspector Faz 2: Docker sandbox (sertleştirilmiş konteyner + strace/overlayfs
-sensörleri). Üretilen manifestler `inspector.suggest` ile doğrudan politika
-taslağına dönüşür.
+Inspector Faz 2b: overlayfs üst-katman farkı (yazılan dosyaların içerik
+kanıtı), exec çıktısı yakalama ve zenginleştirilmiş probe seti. Faz 2a'da
+strace fs/exec/connect/bind kanıtı ve sahte-DNS hostname kanıtı çalışıyor;
+üretilen manifestler `inspector.suggest` ile doğrudan politika taslağına
+dönüşüyor.
 
 ## Etik
 
