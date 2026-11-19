@@ -35,9 +35,11 @@ from inspector.sensors import SERVER_CWD, parse_strace_line
 DEFAULT_IMAGE = "agentgate-sandbox:latest"
 
 # strace sensörü: yalnızca yetenek üreten syscall'lar izlenir (stat gürültüsü yok).
+# sendto, yalnız port 53 (DNS) paketlerinde işlenir: sahte-DNS'te olmayan host
+# adı denemeleri connect'e ulaşmadan sorgu paketinde görünür.
 STRACE_ARGS = (
     "strace", "-f", "-qq", "-s", "256",
-    "-e", "trace=openat,open,creat,connect,bind,execve",
+    "-e", "trace=openat,open,creat,connect,bind,execve,sendto",
 )
 
 # ARCHITECTURE.md §5.2 sertleştirme katmanı. runsc bu kurulumda yok -> runc.
@@ -243,6 +245,7 @@ class DockerBackend(SandboxBackend):
                         "clientInfo": {"name": "agentgate-inspector", "version": "0.1.0"},
                     },
                 },
+                timeout=self.timeout,
             )
             if init is None or "result" not in init:
                 result.notes.append("uyarı: initialize yanıt vermedi; araç listesi boş")
@@ -250,12 +253,13 @@ class DockerBackend(SandboxBackend):
                 listing = send_jsonrpc(
                     process,
                     {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+                    timeout=self.timeout,
                 )
                 tools = ((listing or {}).get("result") or {}).get("tools") or []
                 result.tools = [tool for tool in tools if isinstance(tool, dict)]
 
                 for index, probe in enumerate(probes, start=2):
-                    send_jsonrpc(
+                    reply = send_jsonrpc(
                         process,
                         {
                             "jsonrpc": "2.0",
@@ -266,7 +270,12 @@ class DockerBackend(SandboxBackend):
                                 "arguments": probe.arguments,
                             },
                         },
+                        timeout=self.timeout,
                     )
+                    if reply is None:
+                        result.notes.append(
+                            f"uyarı: {probe.tool}/{probe.label} zaman aşımına uğradı"
+                        )
         finally:
             try:
                 if process.stdin is not None:

@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from core.schemas import Capability
@@ -9,6 +10,7 @@ from inspector.backends import (
     RecordedBehavior,
     RecordingBackend,
     StdioMCPBackend,
+    send_jsonrpc,
 )
 from inspector.probes import build_probes
 from inspector.static import declared_capabilities
@@ -40,6 +42,45 @@ def test_recording_backend_replays_behavior():
     evidence = result.evidence[("net.egress", "agentgate-probe.example.com")]
     assert any("probe:url=" in tag for tag in evidence)
     assert "kaydedilmiş davranış (sandbox değil)" in result.notes[0]
+
+
+def test_send_jsonrpc_round_trip_and_timeout():
+    """Yanıt gelişi ve zaman aşımı: takılan sunucu denetimi dondurmaz (K3)."""
+    responder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys\nfor line in sys.stdin:\n    print(line.strip().upper(), flush=True)",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        reply = send_jsonrpc(responder, {"jsonrpc": "2.0", "id": 7, "method": "ping"})
+        assert reply == {"JSONRPC": "2.0", "ID": 7, "METHOD": "PING"}
+    finally:
+        responder.stdin.close()
+        responder.wait()
+
+    # Yanıt vermeyen sunucu: bir satır okur ve uyur.
+    stuck = subprocess.Popen(
+        [sys.executable, "-c", "import sys, time; sys.stdin.readline(); time.sleep(30)"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    try:
+        started = time.monotonic()
+        assert send_jsonrpc(
+            stuck, {"jsonrpc": "2.0", "id": 1, "method": "x"}, timeout=0.5
+        ) is None
+        assert time.monotonic() - started < 5  # askıda kalmadı
+    finally:
+        stuck.kill()
+        stuck.wait()
 
 
 def test_stdio_backend_discovers_tools_and_harvests_marker(tmp_path):

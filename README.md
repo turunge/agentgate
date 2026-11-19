@@ -25,7 +25,7 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/` — Faz 1: declared çıkarımı, probe, diff, manifest | ✅ |
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
-| `tests/` — 161 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 168 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: overlayfs içerik farkı, eBPF sensör | ⬜ |
 | UI | ⬜ |
 
@@ -123,11 +123,14 @@ bu yüzden 0.5'tir.
 cap'leri düşürülmüş konteynerde çalışır (`inspector/docker.py`); yetenek
 kanıtı yalnızca gerçek syscall'lardan gelir (`inspector/sensors.py`:
 openat → fs.read/fs.write, execve → proc.exec, connect → net.egress,
-bind → net.listen). Hostname kanıtı sahte-DNS ile: bilinen host adları
-özgün sentinel IP'lere eşlenir, bağlantı denemesi geri çözülür. Güven
-skoru 0.8. Bilinen kör noktalar: ham IP'ye bağlanan sunucu yakalanamaz;
-exec edilen araçların musl ad-çözümü /etc/passwd ve /etc/group okur.
-Docker gerektiren testler varsayılan pakette kapılıdır:
+bind → net.listen, sendto:53 → DNS sorgusundan bilinmeyen host adı).
+Hostname kanıtı sahte-DNS ile: bilinen host adları özgün sentinel IP'lere
+eşlenir ve bağlantı denemesi geri çözülür; sahte-DNS'te olmayan adlar DNS
+sorgu paketinden (QNAME) çıkarılır. Ham IP bağlantıları IP hedefiyle
+kaydedilir. Yanıt vermeyen araç çağrısı çağrı başına zaman aşımıyla
+atlanır (denetim donmaz). Güven skoru 0.8. Bilinen gürültü: exec edilen
+araçların musl ad-çözümü /etc/passwd ve /etc/group okur. Docker
+gerektiren testler varsayılan pakette kapılıdır:
 
 ```bash
 AGENTGATE_DOCKER_TESTS=1 .venv/bin/python -m pytest tests/test_inspector_docker.py -q

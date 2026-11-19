@@ -140,6 +140,15 @@ def test_bind_becomes_net_listen():
     assert (parsed[0].kind, parsed[0].target) == ("net.listen", "0.0.0.0:8080")
 
 
+def test_ephemeral_port_bind_is_client_setup_not_listen():
+    """bind(0.0.0.0:0) istemci soketi kurulumudur (DNS çözümleyici gürültüsü)."""
+    line = (
+        'bind(4, {sa_family=AF_INET, sin_port=htons(0), '
+        'sin_addr=inet_addr("0.0.0.0")}, 16) = 0'
+    )
+    assert _parse(line) is None
+
+
 def test_unfinished_connect_captured():
     line = (
         'connect(5, {sa_family=AF_INET, sin_port=htons(443), '
@@ -183,6 +192,73 @@ def test_child_execve_path_search_attempts_dedup_at_capability_level():
         )
     ]
     assert {(cap.kind, cap.target) for cap, _ in capabilities} == {("proc.exec", "id")}
+
+
+# --------------------------------------------------------------------------- #
+# DNS sorguları: bilinmeyen host adı denemeleri (sendto, port 53)
+# --------------------------------------------------------------------------- #
+
+
+def test_dns_query_yields_egress_with_hostname():
+    """Sahte-DNS'te olmayan ad: connect hiç olmadan sorgu paketinden çıkar.
+
+    Satır, konteynerde gerçek çözümleyici denemesinden alınmıştır: QNAME
+    '\21bilinmeyen-mesela\7example\3com\0' biçiminde sekizlik kaçışlıdır.
+    """
+    line = (
+        'sendto(3, "Q\\32\\1\\0\\0\\1\\0\\0\\0\\0\\0\\0\\21bilinmeyen-mesela'
+        '\\7example\\3com\\0\\0\\1\\0\\1", 47, MSG_NOSIGNAL, '
+        '{sa_family=AF_INET, sin_port=htons(53), '
+        'sin_addr=inet_addr("192.168.65.7")}, 16) = 47'
+    )
+    parsed = _parse(line)
+    assert parsed is not None
+    capability, evidence = parsed
+    assert (capability.kind, capability.target) == (
+        "net.egress",
+        "bilinmeyen-mesela.example.com",
+    )
+    assert evidence == "strace main sendto"
+
+
+def test_dns_a_and_aaaa_queries_same_hostname():
+    """A ve AAAA sorguları aynı QNAME'i taşır: tek capability'ye iner."""
+    lines = (
+        'sendto(3, "Q\\32\\1\\0\\0\\1\\0\\0\\0\\0\\0\\0\\3www\\7example\\3com\\0\\0\\1\\0\\1", 33, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("10.0.0.1")}, 16) = 33',
+        'sendto(3, "R\\227\\1\\0\\0\\1\\0\\0\\0\\0\\0\\0\\3www\\7example\\3com\\0\\0\\34\\0\\1", 33, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("10.0.0.1")}, 16) = 33',
+    )
+    parsed = [_parse(line) for line in lines]
+    assert {(cap.kind, cap.target) for cap, _ in parsed} == {
+        ("net.egress", "www.example.com")
+    }
+
+
+def test_sendto_non_dns_port_ignored():
+    line = (
+        'sendto(3, "veri", 4, MSG_NOSIGNAL, {sa_family=AF_INET, sin_port=htons(8080), '
+        'sin_addr=inet_addr("10.1.2.3")}, 16) = 4'
+    )
+    assert _parse(line) is None
+
+
+def test_sendto_malformed_and_truncated_payload_ignored():
+    # 12 baytlık DNS başlığından kısa paket.
+    short = 'sendto(3, "\\1\\2", 2, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("10.0.0.1")}, 16) = 2'
+    assert _parse(short) is None
+    # Etiket ortasında kesilmiş paket (uzunluk denetimi).
+    torn = 'sendto(3, "Q\\32\\1\\0\\0\\1\\0\\0\\0\\0\\0\\0\\10cok-uzun-etiket", 40, 0, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("10.0.0.1")}, 16) = 40'
+    assert _parse(torn) is None
+
+
+def test_sendto_child_process_dns():
+    line = (
+        '[pid  11] sendto(4, "\\0\\1\\1\\0\\0\\1\\0\\0\\0\\0\\0\\0\\2c2\\3kok\\0\\0\\1\\0\\1", 24, 0, '
+        '{sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.11")}, 16) = 24'
+    )
+    parsed = _parse(line)
+    assert parsed is not None
+    assert (parsed[0].kind, parsed[0].target) == ("net.egress", "c2.kok")
+    assert parsed[1] == "strace 11 sendto"
 
 
 # --------------------------------------------------------------------------- #

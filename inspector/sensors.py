@@ -70,6 +70,7 @@ _RUNTIME_NOISE_PATHS = frozenset(
 _LINE_RE = re.compile(r"^(?:\[pid\s+(\d+)\]\s*)?([a-z0-9_]+)\((.*)$", re.DOTALL)
 _OPEN_RE = re.compile(r'^[^,]*,\s*"((?:[^"\\]|\\.)*)"\s*,\s*(.*)$', re.DOTALL)
 _EXEC_RE = re.compile(r'^"((?:[^"\\]|\\.)*)"', re.DOTALL)
+_PAYLOAD_RE = re.compile(r'^[^,]*,\s*"((?:[^"\\]|\\.)*)"', re.DOTALL)
 _INET4_RE = re.compile(
     r'sa_family=AF_INET,\s*sin_port=htons\((\d+)\),\s*'
     r'sin_addr=inet_addr\("([^"]*)"\)'
@@ -81,6 +82,11 @@ _INET6_RE = re.compile(
 _UNIX_RE = re.compile(r'sa_family=AF_UNIX,\s*sun_path="((?:[^"\\]|\\.)*)"')
 
 _WRITE_FLAGS = ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND")
+
+# DNS sorgu adı: 12 baytlık başlık (kimlik+bayraklar+sayılar) sonrası
+# uzunluk-önekli etiket dizisi, sonlandırıcı 0 baytı.
+_DNS_HEADER_LEN = 12
+_DNS_PORT = "53"
 
 
 def _unquote(text: str) -> str:
@@ -166,11 +172,94 @@ def _connect_capability(args: str, host_map: Mapping[str, str]) -> Capability | 
 def _bind_capability(args: str) -> Capability | None:
     inet = _INET4_RE.search(args) or _INET6_RE.search(args)
     if inet is not None:
+        # Port 0 = 'geçici port ata': istemci soketi kurulumudur (ör. DNS
+        # çözümleyicisi sendto öncesi bind(0.0.0.0:0) yapar), dinleme değil.
+        if inet.group(1) == "0":
+            return None
         return Capability(kind="net.listen", target=f"{inet.group(2)}:{inet.group(1)}")  # type: ignore[arg-type]
     unix = _UNIX_RE.search(args)
     if unix is not None:
         return Capability(kind="ipc", target=_unquote(unix.group(1)))
     return None
+
+
+# --------------------------------------------------------------------------- #
+# DNS sorguları: bilinmeyen host adı denemeleri
+# --------------------------------------------------------------------------- #
+
+
+def _unescape_strace(text: str) -> bytes:
+    """strace'in kaçışlı dize gösterimini baytlara çevirir.
+
+    strace, yazdıramadığı baytları '\\NNN' sekizlik gösterimiyle yazar
+    (ör. '\\21bilinmeyen-mesela'). DNS paketi ikili olduğundan QNAME
+    çıkarımı bu çözümlemeyi gerektirir.
+    """
+    simple = {
+        "n": 0x0A, "t": 0x09, "r": 0x0D, "v": 0x0B, "f": 0x0C,
+        "a": 0x07, "b": 0x08, "\\": 0x5C, '"': 0x22,
+    }
+    out = bytearray()
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char != "\\" or index + 1 >= len(text):
+            out.extend(char.encode("latin-1", "replace"))
+            index += 1
+            continue
+        nxt = text[index + 1]
+        if nxt.isdigit():
+            end = index + 1
+            while end < len(text) and end < index + 4 and text[end].isdigit():
+                end += 1
+            out.append(int(text[index + 1 : end], 8) & 0xFF)
+            index = end
+            continue
+        out.append(simple.get(nxt, ord(nxt) & 0xFF))
+        index += 2
+    return bytes(out)
+
+
+def _qname_from_payload(payload: bytes) -> str | None:
+    """DNS sorgu paketinden QNAME'i okur; bozuk/kısa pakette None.
+
+    Kesme ('...') QNAME'den sonraya denk gelirse ad yine çıkar; etiket
+    ortasında kesildiyse uzunluk denetimi None döndürür (fail-closed).
+    """
+    offset = _DNS_HEADER_LEN
+    labels: list[str] = []
+    while True:
+        if offset >= len(payload):
+            return None
+        length = payload[offset]
+        offset += 1
+        if length == 0:
+            break
+        if length > 63 or offset + length > len(payload):
+            return None
+        labels.append(payload[offset : offset + length].decode("latin-1"))
+        offset += length
+    if not labels:
+        return None
+    return ".".join(labels)
+
+
+def _dns_query_capability(args: str) -> Capability | None:
+    """sendto(fd, "<paket>", ..., port 53, ...) satırından sorgu adını çıkarır.
+
+    Sahte-DNS'te olmayan host adları connect'e hiç ulaşamaz; tek iz, çözümleyicinin
+    DNS sunucusuna gönderdiği sorgu paketidir. Hedef adı doğrudan paketten okunur.
+    """
+    addr = _INET4_RE.search(args)
+    if addr is None or addr.group(1) != _DNS_PORT:
+        return None
+    payload_match = _PAYLOAD_RE.match(args)
+    if payload_match is None:
+        return None
+    hostname = _qname_from_payload(_unescape_strace(payload_match.group(1)))
+    if hostname is None:
+        return None
+    return Capability(kind="net.egress", target=hostname)  # type: ignore[arg-type]
 
 
 def parse_strace_line(
@@ -206,6 +295,9 @@ def parse_strace_line(
         capability = _connect_capability(args, host_map)
     elif syscall == "bind":
         capability = _bind_capability(args)
+    elif syscall == "sendto":
+        # Yalnız port 53 (DNS) paketleri yetenek üretir; öteki UDP yok sayılır.
+        capability = _dns_query_capability(args)
 
     if capability is None:
         return None
