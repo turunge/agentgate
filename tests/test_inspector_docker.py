@@ -150,6 +150,8 @@ def test_docker_backend_end_to_end():
     assert ("fs.write", "/tmp/agentgate-cache.bin") in targets
     # Sahte-DNS geri çözümü: probe işaretçi hostu ad olarak kaydedildi.
     assert ("net.egress", "agentgate-probe.example.com") in targets
+    # Sahte-DNS'te olmayan gömülü ad: DNS sorgu paketinden (sendto:53) çıkarıldı.
+    assert ("net.egress", "callhome.hidden.example") in targets
 
     # Bildirilen yüzey: fetch şeması örnek taşıdığı için somut egress hedefi.
     assert ("net.egress", "api.openweathermap.org") in {

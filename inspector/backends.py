@@ -16,6 +16,7 @@ olaylarını Capability listesi olarak döndür. Faz 1'de iki uygulama var:
 from __future__ import annotations
 
 import json
+import select
 import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Sequence
@@ -48,11 +49,26 @@ class SandboxBackend:
         raise NotImplementedError
 
 
-def send_jsonrpc(process: subprocess.Popen, message: dict[str, Any]) -> dict[str, Any] | None:
-    """stdio JSON-RPC çizgi protokolü üzerinden tek mesaj yazar ve yanıtı okur."""
+def send_jsonrpc(
+    process: subprocess.Popen,
+    message: dict[str, Any],
+    *,
+    timeout: float | None = None,
+) -> dict[str, Any] | None:
+    """stdio JSON-RPC çizgi protokolü üzerinden tek mesaj yazar ve yanıtı okur.
+
+    `timeout` verilirse yanıt bekleme select ile sınırlanır: takılan ya da
+    yanıt vermeyen sunucu denetimi dondurmaz, None döner. Bilinen sınır:
+    sunucu satırın yarısını gönderip takılırsa readline yine bekler
+    (select yalnız ilk baytın geldiğini doğrular).
+    """
     assert process.stdin is not None and process.stdout is not None
     process.stdin.write(json.dumps(message) + "\n")
     process.stdin.flush()
+    if timeout is not None:
+        ready, _, _ = select.select([process.stdout], [], [], timeout)
+        if not ready:
+            return None
     line = process.stdout.readline()
     if not line:
         return None
@@ -116,7 +132,7 @@ class StdioMCPBackend(SandboxBackend):
         self.timeout = timeout
 
     def _send(self, process: subprocess.Popen, message: dict[str, Any]) -> dict[str, Any] | None:
-        return send_jsonrpc(process, message)
+        return send_jsonrpc(process, message, timeout=self.timeout)
 
     def inspect(self, probes: Sequence[Probe]) -> InspectionResult:
         result = InspectionResult()
@@ -164,6 +180,10 @@ class StdioMCPBackend(SandboxBackend):
                         "params": {"name": probe.tool, "arguments": probe.arguments},
                     },
                 )
+                if reply is None:
+                    result.notes.append(
+                        f"uyarı: {probe.tool}/{probe.label} zaman aşımına uğradı"
+                    )
                 self._harvest(reply, probe, result)
         finally:
             try:

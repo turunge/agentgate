@@ -204,20 +204,29 @@ net.listen, AF_UNIX → ipc). Hostname kanıtı sahte-DNS iledir: bilinen host
 adlarının her birine ÖZGÜN sentinel IP (10.255.255.x) konteynerin
 /etc/hosts dosyasına yazılır; ağ kapalı olduğundan bağlantı denemesi
 ENETUNREACH ile başarısız olur ama strace hedefi kaydeder ve sensör IP'yi
-host adına geri çözer. Pid'siz execve incelemenin kendi komutudur, yok
-sayılır (sunucunun alt süreçleri `[pid N]` önekiyle gelir). Güven skoru
-0.8; manifest'in `sandbox` alanı doldurulur.
+host adına geri çözer. Sahte-DNS'te OLMAYAN host adı denemeleri connect'e
+hiç ulaşmaz; tek iz çözümleyicinin DNS sorgu paketidir — `sendto`:53
+satırındaki QNAME (uzunluk-önekli etiketler, sekizlik kaçışlı) ayrıştırılır
+ve net.egress bulgusu host adıyla doğar. Ham IP bağlantıları IP hedefiyle
+kaydedilir (host adı bilinmez). `bind` port 0'a yapılıyorsa istemci soketi
+kurulumudur, dinleme değil (DNS çözümleyicisi gürültüsü): yok sayılır.
+Pid'siz execve incelemenin kendi komutudur, yok sayılır (sunucunun alt
+süreçleri `[pid N]` önekiyle gelir). Yanıt vermeyen araç çağrısı çağrı
+başına zaman aşımıyla (select) atlanır; denetim donmaz. Güven skoru 0.8;
+manifest'in `sandbox` alanı doldurulur.
 
 **Gerekçe:** macOS Docker Desktop'ta host-side ptrace imkânsızdır — strace
 konteyner içinde çalışmak zorundadır. Faz 1'in yanıt-metni hasadı sahte
 kolaydı (sunucu neyi istediğini yazmıyorsa görünmezdi); strace denenen
-her eylemi, başarısız bile olsa, kaydeder.
+her eylemi, başarısız bile olsa, kaydeder. DNS sorgu ayrıştırması,
+konteynerde gerçek çözümleyici denemesi ölçülerek eklendi: sorgu paketi
+strace satırında görünür durumdadır.
 
-**Bilinen kör noktalar / gürültü atfı:** ham IP'ye bağlanan sunucu
-yakalanamaz (sahte-DNS yalnız bilinen adları çözer); exec edilen araçların
-musl ad-çözümlemesi /etc/passwd ve /etc/group okur (yan etki — kayıtlı
-kalır, muhafazakâr yön); tools/call engellenirse readline bloklar (stdio
-arka ucuyla aynı sınırlama).
+**Bilinen gürültü atfı:** exec edilen araçların musl ad-çözümlemesi
+/etc/passwd ve /etc/group okur (yan etki — kayıtlı kalır, muhafazakâr
+yön; syscall düzeyinde libc-çözümü ile gerçek okuma ayırt edilemez).
+Kısmi satır gönderip takılan bir sunucu readline'ı yine bloklayabilir
+(select yalnız ilk baytın geldiğini doğrular).
 
 **Reddedilen alternatifler:** LD_PRELOAD libc shim'i (getaddrinfo'da
 hostname yakalar ama musl/alpine için C shim bakımı ağır); eBPF/Tracee
