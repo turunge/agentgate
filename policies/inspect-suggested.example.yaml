@@ -2,8 +2,10 @@
 # Elle düzenlenmek üzere tasarlanmıştır: TODO'ları doldur, sonra `agentgate policy test`
 # ile kaydedilmiş oturumlara karşı doğrula.
 #
-# Üretim kuralı: observed capability kümesi allowlist'e, undeclared capability'ler
-# açık deny kuralına dönüşür. Böylece manifest değişirse politika da gözden geçirilir.
+# Üretim kuralı (inspector/suggest.py): declared yetenekler hedeflerine
+# sıkıştırılmış allow'a; hedefi koşula bağlanamayanlar (joker, belirsiz veya
+# desenli hedef) approve kapısına; undeclared bulgular tür bazında deny'a
+# dönüşür. Böylece manifest değişirse politika da gözden geçirilir.
 version: 1
 name: suggested-weather-mcp
 description: >
