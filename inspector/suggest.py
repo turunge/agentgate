@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Sequence
@@ -103,10 +104,14 @@ def _path_pattern(target: str) -> str:
     '~/' ile başlayan hedefler makineden bağımsız '**/...' desenine dönüşür:
     ev dizini inceleme makinesinde değil, proxy makinesinde genişler. Belirsiz
     ev dizini ('~', '~kullanici') dönüştürülmez; çağıran approve kapısına basar.
+
+    Ayraçlar her zaman '/' üretilir (C4): os.path.normpath denetçinin
+    platformuna göre '\\' verebilir; desenler POSIX eşleşme motoruna gider ve
+    çıktının bayt kararlılığı platformdan bağımsız olmalıdır.
     """
     if target.startswith("~/"):
         return f"**{target[1:]}"
-    return normalize_path(target)
+    return normalize_path(target).replace(os.sep, "/")
 
 
 def _slug(text: str) -> str:

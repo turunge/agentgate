@@ -24,7 +24,7 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `proxy/replay.py` — politika değişikliği farkı | ✅ |
 | `inspector/` — Faz 1: declared çıkarımı, probe, diff, manifest | ✅ |
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
-| `tests/` — 133 test (uçtan uca dahil) | ✅ |
+| `tests/` — 135 test (uçtan uca dahil) | ✅ |
 | Inspector Faz 2: Docker sandbox + gerçek sensörler | ⬜ |
 | UI | ⬜ |
 
