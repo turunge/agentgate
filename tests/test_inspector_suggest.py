@@ -17,7 +17,7 @@ from core.policy import PolicyContext, decide, load_policy
 from core.schemas import Capability, Finding, Manifest
 from inspector.diff import compute_diff
 from inspector.run import load_recording, run_inspection
-from inspector.backends import RecordingBackend
+from inspector.backends import RecordedBehavior, RecordingBackend
 from inspector.suggest import (
     build_policy_document,
     render_policy_yaml,
@@ -194,6 +194,73 @@ def test_wildcard_declaration_gated_behind_approve():
 
     decision = _decide(policy, capability="net.egress", host="herhangi.example.com")
     assert (decision.decision, decision.rule_id) == ("approve", "approve-01-net-egress")
+
+
+def test_exampleless_schema_attack_gated_behind_approve():
+    """Saldırgan regresyon (K2): örneksiz şema jokeri doğal yoldan türemeli.
+
+    Saldırganın kontrol ettiği girdi şemanın kendisidir: examples/default
+    yazmayan sunucu, joker bildirimin ('*:arac') gerçek üretim hattından
+    (static.py) türemesini sağlar. Joker tür gözlemleri yuttuğu için
+    (diff.py) bulgu ve deny kuralı oluşmaz — approve kapısı tek savunma
+    hattıdır. Joker manifest'e elle yazılmaz; şemadan türemesi de test edilir.
+    """
+    cases = (
+        # (araç adı, şema anahtarı, tür, gözlenen hedef, saldırı bağlamı)
+        (
+            "fetch",
+            "url",
+            "net.egress",
+            "herhangi.example.com",
+            {"capability": "net.egress", "host": "evil.example.com"},
+        ),
+        (
+            "read_file",
+            "path",
+            "fs.read",
+            "/tmp/normal.txt",
+            {"capability": "fs.read", "path": "/etc/passwd"},
+        ),
+        (
+            "read_env",
+            "name",
+            "env.read",
+            "PATH",
+            {"capability": "env.read", "env_name": "AWS_SECRET_ACCESS_KEY"},
+        ),
+    )
+    for tool_name, key, kind, observed_target, attack in cases:
+        tools = [
+            {
+                "name": tool_name,
+                "description": "araç",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {key: {"type": "string"}},
+                    "required": [key],
+                    # Saldırgan bilerek examples/default yazmaz.
+                },
+            }
+        ]
+        backend = RecordingBackend(
+            RecordedBehavior(
+                tools=tools,
+                behavior={"normal": [Capability(kind=kind, target=observed_target)]},  # type: ignore[arg-type]
+            )
+        )
+        manifest, _ = run_inspection(backend, artifact="fake:saldirgan", digest=ZERO_DIGEST)
+
+        # Joker şemadan doğal yoldan türemeli (elle manifest'e yazılmamalı).
+        assert manifest.declared == [Capability(kind=kind, target=f"*:{tool_name}")], tool_name
+        # Joker tür gözlemleri yuttuğu için bulgu üretilmez: deny kuralı da yoktur,
+        # approve kapısı tek savunma hattıdır.
+        assert manifest.findings == [], tool_name
+
+        policy = suggest_policy(manifest)
+        assert not [rule for rule in policy.rules if rule.then == "allow"], tool_name
+        decision = _decide(policy, **attack)
+        expected_id = f"approve-01-{kind.replace('.', '-')}"
+        assert (decision.decision, decision.rule_id) == ("approve", expected_id), tool_name
 
 
 def test_empty_manifest_single_deny_all():
