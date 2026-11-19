@@ -13,6 +13,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import inspector.run
 from core.policy import PolicyContext, decide, load_policy
 from core.schemas import Capability, Finding, Manifest
 from inspector.diff import compute_diff
@@ -23,6 +24,7 @@ from inspector.suggest import (
     render_policy_yaml,
     suggest_policy,
 )
+from inspector.suggest import _path_pattern
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_RECORDING = ROOT / "recordings" / "example.json"
@@ -454,6 +456,53 @@ def test_cli_suggest_flag_with_recording(tmp_path):
     assert (decision.decision, decision.rule_id) == ("deny", "deny-secret-read")
     decision = _decide(policy, capability="net.egress", host="api.openweathermap.org")
     assert (decision.decision, decision.rule_id) == ("deny", "deny-net-egress")
+
+
+def test_suggest_failure_preserves_manifest(tmp_path, monkeypatch, capsys):
+    """K4 savunma katmanı: taslak üretimi patlarsa inceleme çıktısı kaybolmaz.
+
+    Manifest, taslaktan ÖNCE yazılacak şekilde sıralanmıştır; bu test o
+    dayanıklılık yolunu (except PolicyError) doğrudan zorlar.
+    """
+    from core.policy import PolicyError
+
+    def _boom(manifest, **kwargs):
+        raise PolicyError("sahte politika hatası")
+
+    monkeypatch.setattr(inspector.run, "render_policy_yaml", _boom)
+    out = tmp_path / "manifest.json"
+    suggested = tmp_path / "suggested.yaml"
+
+    code = inspector.run.main(
+        [
+            "--recording",
+            str(EXAMPLE_RECORDING),
+            "--artifact",
+            "fake:weather",
+            "--out",
+            str(out),
+            "--suggest",
+            str(suggested),
+        ]
+    )
+
+    assert code == 0
+    manifest = json.loads(out.read_text(encoding="utf-8"))
+    assert manifest["suggested_policy"] is None
+    assert not suggested.exists()
+    assert "politika taslağı üretilemedi" in capsys.readouterr().err
+
+
+def test_path_patterns_use_posix_separators():
+    """C4: desen üretimi denetçinin platformundan bağımsız kalmalı.
+
+    Desenler proxy tarafındaki POSIX glob motorunda eşleşir; '\ ayraçlı
+    çıktı hem eşleşmez hem determinizm sözleşmesini (aynı manifest -> aynı
+    baytlar) platformlar arası deler.
+    """
+    for target in ("/tmp/cache.txt", "~/.cache/hava", "/a/b/../c", "dizine/goreli.txt"):
+        pattern = _path_pattern(target)
+        assert "\\" not in pattern, target
 
 
 def test_cli_standalone_from_manifest_file(tmp_path):
