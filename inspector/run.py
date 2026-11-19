@@ -6,6 +6,11 @@ Kullanım:
 
     python -m inspector.run --stdio -- python tests/fixtures/curious_mcp_server.py \
         --artifact "stdio:curious" --out manifests/curious.json
+
+    python -m inspector.run --docker \
+        --mount tests/fixtures/curious_mcp_server_real.py:/server/server.py \
+        --artifact "docker:curious" --out manifests/curious.json \
+        -- python /server/server.py
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from inspector.backends import (
     StdioMCPBackend,
 )
 from inspector.diff import compute_diff
+from inspector.docker import DEFAULT_IMAGE, DockerBackend, ensure_image
 from inspector.probes import build_probes
 from inspector.static import artifact_digest, declared_capabilities
 from inspector.suggest import render_policy_yaml
@@ -49,11 +55,18 @@ def load_recording(path: str | Path) -> RecordedBehavior:
 def build_backend(args: argparse.Namespace, argv: Sequence[str]) -> SandboxBackend:
     if args.recording:
         return RecordingBackend(load_recording(args.recording))
+    if args.docker:
+        if not argv:
+            raise SystemExit(
+                "inspector: --docker için sunucu komutu gerekli (-- python /server/server.py)"
+            )
+        ensure_image(args.image)
+        return DockerBackend(argv, image=args.image, mounts=args.mount)
     if args.stdio:
         if not argv:
             raise SystemExit("inspector: --stdio için sunucu komutu gerekli (-- python ...)")
         return StdioMCPBackend(argv)
-    raise SystemExit("inspector: --recording veya --stdio gerekli")
+    raise SystemExit("inspector: --recording, --stdio veya --docker gerekli")
 
 
 def run_inspection(
@@ -75,6 +88,8 @@ def run_inspection(
         artifact=artifact,
         digest=digest,
         evidence=result.evidence,
+        confidence=backend.confidence,
+        sandbox=backend.sandbox,
     ), result
 
 
@@ -92,6 +107,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agentgate-inspect")
     parser.add_argument("--recording", help="Kaydedilmiş davranış JSON'u")
     parser.add_argument("--stdio", action="store_true", help="Sunucuyu alt süreç olarak çalıştır")
+    parser.add_argument(
+        "--docker", action="store_true", help="Sunucuyu sertleştirilmiş konteynerde çalıştır"
+    )
+    parser.add_argument("--image", default=DEFAULT_IMAGE, help="Docker sandbox imgesi")
+    parser.add_argument(
+        "--mount",
+        action="append",
+        default=[],
+        metavar="KAYNAK:HEDEF",
+        help="Konteynere salt-okunur bağlanacak yol, KAYNAK:HEDEF (tekrarlanabilir)",
+    )
     parser.add_argument("--artifact", required=True)
     parser.add_argument("--digest", default=None, help="Artefakt sha256 (verilmezse dosya özeti)")
     parser.add_argument("--digest-file", default=None, help="Özeti hesaplanacak dosya(lar), virgülle")

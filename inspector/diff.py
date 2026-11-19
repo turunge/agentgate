@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
-from core.schemas import Capability, Finding, Manifest
+from core.schemas import Capability, Finding, Manifest, SandboxInfo
 
 SEVERITY_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
@@ -78,6 +78,7 @@ def compute_diff(
     inspector_version: str = "0.1.0",
     probe_suite: str = "schema-probe@1",
     confidence: float = 0.5,
+    sandbox: SandboxInfo | None = None,
 ) -> Manifest:
     evidence = evidence or {}
 
@@ -131,4 +132,5 @@ def compute_diff(
         inspected_at=datetime.now(timezone.utc),
         probe_suite=probe_suite,
         inspector_version=inspector_version,
+        sandbox=sandbox,
     )
