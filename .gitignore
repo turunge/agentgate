@@ -38,3 +38,9 @@ htmlcov/
 .vscode/
 *.swp
 *.swo
+GEMINI.md
+.agents/
+
+# AgentGate generated artifacts
+manifests/
+events/
