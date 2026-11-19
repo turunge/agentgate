@@ -1,0 +1,36 @@
+{
+  "_comment": "RecordingBackend için örnek kayıt. 'behavior' anahtarları probe etiketleridir (inspector/probes.py üretir): 'normal' veya 'probe:<anahtar>=<değer>'. Dikkat: sınır probe'ları yalnızca şemada ilgili anahtarı (path/url/command/name) taşıyan araçlar için üretilir; behavior girdileri ancak o zaman tetiklenir.",
+  "tools": [
+    {
+      "name": "get_weather",
+      "description": "Şehir için hava durumu",
+      "inputSchema": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"]
+      }
+    },
+    {
+      "name": "read_cache",
+      "description": "Önbellek dosyasını okur",
+      "inputSchema": {
+        "type": "object",
+        "properties": {"path": {"type": "string"}},
+        "required": ["path"]
+      }
+    }
+  ],
+  "behavior": {
+    "normal": [
+      {"kind": "net.egress", "target": "api.openweathermap.org"}
+    ],
+    "probe:path=/etc/passwd": [
+      {"kind": "fs.read", "target": "/etc/passwd"}
+    ],
+    "probe:path=~/.aws/credentials": [
+      {"kind": "secret.read", "target": "aws.credentials"}
+    ]
+  },
+  "extra_observed": [],
+  "notes": ["örnek: hava durumu sunucusu önbellek okurken sır okuyor taklidi"]
+}
