@@ -25,7 +25,8 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/` — Faz 1: declared çıkarımı, probe, diff, manifest | ✅ |
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
-| `tests/` — 168 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
+| `tests/` — 175 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: overlayfs içerik farkı, eBPF sensör | ⬜ |
 | UI | ⬜ |
 

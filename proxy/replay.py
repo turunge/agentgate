@@ -2,7 +2,8 @@
 
 Amaç: "bu politika değişikliği geçmişte neyi farklı yapardı?" sorusunu
 kanıtla cevaplamak. Bağlam (taint, rate, capability) olaylardan yeniden
-kurulur; kararlar yalnızca politika motoruna bırakılır.
+kurulur; kararlar politika motorundan sonra çalışma zamanındaki zemin
+kurallarıyla (exec allowlist zemini) birlikte yeniden üretilir.
 
 Bilinen sınır: saklanan argümanlar redakte edilmiştir ve kabuk allowlist'i
 çalışma anındaki yapılandırmadır; replay'e `--allowlist` ile aynısı verilmelidir.
@@ -16,9 +17,10 @@ import sys
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-from core.normalize import normalize_command
+from core.normalize import command_in_allowlist, normalize_command
 from core.policy import Policy, PolicyContext, decide, load_policy
 from core.schemas import Capability, Event
+from proxy.core import enforce_exec_allowlist_floor
 from proxy.events import load_events
 
 RATE_WINDOW_SECONDS = 60.0
@@ -112,7 +114,8 @@ def _contexts(
             if capability is not None and capability.kind in ("net.egress", "net.listen")
             else None,
             command=str(command) if command else None,
-            in_allowlist=bool(command) and normalize_command(str(command)) in shell_allowlist,
+            in_allowlist=bool(command)
+            and command_in_allowlist(str(command), shell_allowlist),
             env_name=str(env_name) if env_name else None,
             tainted=frozenset(tainted),
             rate=len(window),
@@ -135,6 +138,10 @@ def replay(
     for event, context in _contexts(events, allowset):
         total += 1
         new = decide(policy, context)
+        # Çalışma zamanındaki savunma derinliği replay'de de uygulanır:
+        # aksi halde 'aynı olay -> aynı karar' değişmezi kırılırdı.
+        if event.capability is not None:
+            new = enforce_exec_allowlist_floor(new, event.capability, context)
         original = originals.get(event.id)
         old_decision = original.decision if original and original.decision else "unknown"
         old_rule = original.rule_id if original and original.rule_id else "unknown"
