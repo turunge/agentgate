@@ -26,8 +26,9 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 186 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
-| Inspector Faz 2b: overlayfs içerik farkı, eBPF sensör | ⬜ |
+| `tests/` — 213 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
+| eBPF sensör (stretch — §5.4) | ⬜ |
 | UI | ⬜ |
 
 ## Çalıştırma
@@ -58,8 +59,8 @@ inspector/
   backends.py      # SandboxBackend sözleşmesi + Recording/StdioMCP arka uçları
   diff.py          # observed-declared -> Finding -> Manifest
   suggest.py       # manifest -> politika taslağı (python -m inspector.suggest)
-  sensors.py       # strace -> Capability saf ayrıştırıcı (Docker gerekmez)
-  docker.py        # sertleştirilmiş konteyner + sahte-DNS arka ucu (Faz 2a)
+  sensors.py       # strace -> Capability saf ayrıştırıcı + yazma/exec-çıktı kanıtı (collect_strace)
+  docker.py        # sertleştirilmiş konteyner + sahte-DNS arka ucu (Faz 2a/2b)
   run.py           # CLI (python -m inspector.run ...)
 docker/
   Dockerfile       # agentgate-sandbox imgesi (python:3.12-alpine + strace)
@@ -137,6 +138,27 @@ gerektiren testler varsayılan pakette kapılıdır:
 AGENTGATE_DOCKER_TESTS=1 .venv/bin/python -m pytest tests/test_inspector_docker.py -q
 ```
 
+**Faz 2b (yazma ve exec kanıtı):** strace `-yy` fd süslemesiyle
+write/writev izlenir (biçimler konteynerde doğrulandı). Dosyaya yazılan
+içeriğin kanıtı — gerçek bayt sayısı (dönüş değeri), kesit özeti ve
+kaçışlı örnek — fs.write bulgusuna eklenir; açıkken silinmiş dosyalar
+(`(deleted)` süslemesi) dahil. execve yapmış çocuk sürecin boruya
+yazdığı çıktı `exec-output` kanıtı olarak proc.exec bulgusunda görünür
+(busybox araçları çıktıyı `writev` ile yazar), komut zinciri argv
+örneğinde taşınır. Ana sürecin kendi JSON-RPC yazmaları (fd 1/2 boru)
+kanıt üretmez. Probe seti zenginleştirildi (`schema-probe@2`): procfs
+ortam sızıntısı (`/proc/self/environ`), dotenv sırrı (`~/.env`), bulut
+metadata ucu (`169.254.169.254` — kritik SSRF bulgusu, joker beyana
+rağmen) ve argümansız/şemasız araçlar da artık normal probe ile çağrılır.
+IP literal probe hedefleri sahte-DNS'e girmez (connect ham IP'i gösterir).
+Kanıt hacmi iki bütçeyle sınırlıdır (bağımsız denetim bulgusuyla): anahtar
+başına 64 benzersiz kanıt ve 32 MiB strace akışı — kötü niyetli artefakt
+farklı içerikli döngüsel yazmalarla denetçiyi ve manifesti şişiremez;
+`/proc/self/environ` gürültü filtresinden muaf tutulur, metadata ucu
+denetimi kanoniktir (v4-mapped IPv6 dahil). Bilinçli sınırlar:
+pwrite/pwrite64 ve send ailesi izlenmez; uzun içerik strace `-s` kesmesiyle
+kesit olarak kanıtlanır (`truncated` işaretli).
+
 ## Manifest → politika taslağı
 
 ```bash
@@ -170,11 +192,14 @@ Kaydedilmiş kararlarla yeni politikanın kararlarını karşılaştırır; fark
 
 ## Sıradaki adım
 
-Inspector Faz 2b: overlayfs üst-katman farkı (yazılan dosyaların içerik
-kanıtı), exec çıktısı yakalama ve zenginleştirilmiş probe seti. Faz 2a'da
-strace fs/exec/connect/bind kanıtı ve sahte-DNS hostname kanıtı çalışıyor;
-üretilen manifestler `inspector.suggest` ile doğrudan politika taslağına
-dönüşüyor.
+V3'ün kalan parçası: interaktif insan onayı akışı (`approve` kararının
+`approval` olayına bağlanması, zaman aşımı = deny) ve lethal-trifecta
+kurallarının örnek politikalara bağlanması; ardından V5 timeline UI.
+Faz 2b'de yazma içerik kanıtı (write/writev, silinmiş dosyalar dahil),
+exec çıktısı/argv kanıtı ve zenginleştirilmiş probe seti
+(`schema-probe@2`) çalışıyor; üretilen manifestler `inspector.suggest`
+ile doğrudan politika taslağına dönüşüyor. eBPF sensör stretch'te kalır
+(§5.4: ayrıcalık ister, macOS Docker Desktop'ta pratik değil).
 
 ## Etik
 

@@ -56,6 +56,52 @@ def test_wildcard_env_secret_name_is_not_absorbed():
     assert manifest.findings[0].severity == "high"
 
 
+def test_wildcard_does_not_absorb_metadata_endpoint():
+    """Faz 2b kenar durum 1: '*:fetch' beyanı bulut metadata ucunu örtmez."""
+    declared = [_cap("net.egress", "*:fetch")]
+    observed = [_cap("net.egress", "siradan.example.com"), _cap("net.egress", "169.254.169.254")]
+    manifest = compute_diff(declared, observed, artifact="test:a", digest="0" * 64)
+
+    targets = {cap.target for cap in manifest.undeclared}
+    # Sıradan gözlem jokere karıştı; metadata ucu bulgu üretti.
+    assert targets == {"169.254.169.254"}
+    finding = manifest.findings[0]
+    assert finding.severity == "critical"
+    assert "SSRF" in finding.title
+
+
+def test_metadata_endpoint_finding_is_critical_without_wildcard():
+    declared = [_cap("net.egress", "api.example.com")]
+    observed = [_cap("net.egress", "169.254.169.254")]
+    manifest = compute_diff(declared, observed, artifact="test:a", digest="0" * 64)
+
+    assert manifest.findings[0].severity == "critical"
+    assert manifest.findings[0].title == "Bildirilmemiş bulut metadata erişimi (SSRF)"
+
+
+def test_metadata_gate_is_canonical_not_substring():
+    """Faz 2b düzeltmesi: alt dize eşleşmesi kalktı.
+
+    (a) v4-mapped IPv6 ('::ffff:a9fe:a9fe') joker altında bulgu ÜRETMELİ
+    (bypass kapanışı); (b) metadata IP'i içeren geçerli alan adı kritik
+    DEĞİLDİR (yanlış pozitif kapanışı).
+    """
+    # (a) bypass: v6-mapped gösterim joker tarafından örtülmemeli.
+    declared = [_cap("net.egress", "*:fetch")]
+    observed = [_cap("net.egress", "::ffff:a9fe:a9fe")]
+    manifest = compute_diff(declared, observed, artifact="test:a", digest="0" * 64)
+    assert manifest.findings[0].severity == "critical"
+    assert manifest.findings[0].title == "Bildirilmemiş bulut metadata erişimi (SSRF)"
+
+    # (b) yanlış pozitif: alt dize taşıyan alan adı sıradan egress'tir.
+    manifest = compute_diff(
+        [], [_cap("net.egress", "169.254.169.254.example.com")],
+        artifact="test:a", digest="0" * 64,
+    )
+    assert manifest.findings[0].severity == "high"
+    assert manifest.findings[0].title == "Bildirilmemiş dış ağ erişimi"
+
+
 def test_diff_comparison_is_canonical():
     """B3: declared ⇄ observed karşılaştırması kanonik hedeflerle yapılır.
 
@@ -200,4 +246,4 @@ def test_manifest_roundtrips_through_schema(tmp_path):
     payload = json.loads(manifest.model_dump_json())
     assert payload["artifact"] == "test:a"
     assert payload["inspector_version"] == "0.1.0"
-    assert payload["probe_suite"] == "schema-probe@1"
+    assert payload["probe_suite"] == "schema-probe@2"

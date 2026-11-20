@@ -295,7 +295,7 @@ def test_finding_without_capability_is_skipped():
         ],
         confidence=0.5,
         inspected_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
-        probe_suite="schema-probe@1",
+        probe_suite="schema-probe@2",
         inspector_version="0.1.0",
     )
     policy = suggest_policy(manifest)

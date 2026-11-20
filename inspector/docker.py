@@ -12,36 +12,47 @@ hedefi kaydeder; sensör sentinel IP'yi host adına geri çözer. Sahte-DNS'te
 olmayan host adları DNS sorgu paketinden (sendto:53, QNAME) çıkarılır;
 ham IP bağlantıları IP hedefiyle kaydedilir.
 
-Bilinçli sınırlar (Faz 2a): yanıt vermeyen araç çağrısı çağrı başına zaman
+Bilinçli sınırlar (Faz 2b): yanıt vermeyen araç çağrısı çağrı başına zaman
 aşımıyla atlanır (kısmi satır gönderen sunucu readline'ı yine bloklayabilir);
-overlayfs içerik farkı ve eBPF sonraki dilimlerdedir.
+pwrite/pwrite64 ve send ailesi izlenmez (yazma kanıtı yalnız write/writev);
+strace -s kesmesi uzun içerikleri kesitler (kanıt 'truncated' ile işaretlenir).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import subprocess
 import tempfile
 import threading
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
 from core.schemas import SandboxInfo
 from inspector.backends import InspectionResult, ProbeBuilder, SandboxBackend, send_jsonrpc
 from inspector.probes import PROBE_TARGETS
-from inspector.sensors import SERVER_CWD, parse_strace_line
+from inspector.sensors import SERVER_CWD, collect_strace
 
 DEFAULT_IMAGE = "agentgate-sandbox:latest"
 
-# strace sensörü: yalnızca yetenek üreten syscall'lar izlenir (stat gürültüsü yok).
-# sendto, yalnız port 53 (DNS) paketlerinde işlenir: sahte-DNS'te olmayan host
-# adı denemeleri connect'e ulaşmadan sorgu paketinde görünür.
+# strace sensörü: yalnızca yetenek üreten syscall'lar izlenir (stat gürültüsü
+# yok). sendto yalnız port 53 (DNS) paketlerinde işlenir; write/writev yazma
+# içerik ve exec-çıktı kanıtı üretir (busybox araçları çıktıyı writev ile
+# yazar — konteynerde doğrulandı). -yy fd argümanlarını hedefiyle süsler,
+# -s 4096 içerik kesidini genişletir.
 STRACE_ARGS = (
-    "strace", "-f", "-qq", "-s", "256",
-    "-e", "trace=openat,open,creat,connect,bind,execve,sendto",
+    "strace", "-f", "-qq", "-yy", "-s", "4096",
+    "-e", "trace=openat,open,creat,connect,bind,execve,sendto,write,writev",
 )
+
+# strace akış bütçesi: write izleme hacmi (konteynerde ölçülen ~43 MB/sn
+# spam hızına kadar çıkar) inspector sürecinde sınırsız bellek birikimi
+# yaratmasın. Bütçe aşılırsa akış OKUNMAYA devam eder (konteyner boru
+# tıkanmasın) ama saklanmaz; kanıt kaybı notes'a uyarı olarak düşer.
+STRACE_MAX_BYTES = 32 * 1024 * 1024
 
 # ARCHITECTURE.md §5.2 sertleştirme katmanı. runsc bu kurulumda yok -> runc.
 HARDENING_FLAGS = (
@@ -63,13 +74,26 @@ class MountError(ValueError):
     """Geçersiz veya yazma izinli bağ (mount) tanımı."""
 
 
+def _is_ip_literal(host: str) -> bool:
+    """Konak adı IP literal mi? (ör. bulut metadata ucu 169.254.169.254)"""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def _probe_hostnames() -> tuple[str, ...]:
-    """Probe hedeflerinden türetilen host adları (sürümden bağımsızlık için)."""
+    """Probe hedeflerinden türetilen host adları (sürümden bağımsızlık için).
+
+    IP literal'ler hariç tutulur: /etc/hosts eşlemesi gerektirmezler,
+    connect syscall'ı ham IP'i zaten gösterir.
+    """
     names: list[str] = []
     for probe in PROBE_TARGETS:
         if "url" in probe:
             host = urlparse(probe["url"]).hostname
-            if host:
+            if host and not _is_ip_literal(host):
                 names.append(host)
     return tuple(names)
 
@@ -160,14 +184,35 @@ def ensure_image(image: str) -> None:
         )
 
 
-def _drain_stderr(process: subprocess.Popen, sink: list[str]) -> None:
-    """strace akışını EOF'a dek toplar; boru kapanınca iş parçacığı biter."""
+@dataclass
+class _StraceBuffer:
+    """strace akışının bütçeli toplayıcısı."""
+
+    lines: list[str] = field(default_factory=list)
+    collected: int = 0
+    overflowed: bool = False
+    budget: int = STRACE_MAX_BYTES
+
+    def add(self, line: str) -> None:
+        if self.collected + len(line) > self.budget:
+            self.overflowed = True
+            return
+        self.lines.append(line)
+        self.collected += len(line)
+
+
+def _drain_stderr(process: subprocess.Popen, buffer: _StraceBuffer) -> None:
+    """strace akışını EOF'a dek OKUR, bütçeye dek saklar.
+
+    Bütçe aşılsa da okuma sürer: konteyner tarafındaki boru dolmasın,
+    sunucu bloklanmasın. Boru kapanınca iş parçacığı biter.
+    """
     stderr = process.stderr
     if stderr is None:
         return
     try:
         for line in stderr:
-            sink.append(line)
+            buffer.add(line)
     except (OSError, ValueError):
         pass  # boru kapandı: süreç sonlanıyor
 
@@ -228,9 +273,9 @@ class DockerBackend(SandboxBackend):
             text=True,
             bufsize=1,
         )
-        stderr_lines: list[str] = []
+        strace_buffer = _StraceBuffer()
         drain = threading.Thread(
-            target=_drain_stderr, args=(process, stderr_lines), daemon=True
+            target=_drain_stderr, args=(process, strace_buffer), daemon=True
         )
         drain.start()
 
@@ -299,15 +344,13 @@ class DockerBackend(SandboxBackend):
             drain.join(timeout=5)
             Path(hosts_path).unlink(missing_ok=True)
 
-        for line in stderr_lines:
-            parsed = parse_strace_line(line, base=SERVER_CWD, host_map=host_map)
-            if parsed is None:
-                continue
-            capability, evidence = parsed
-            if capability not in result.observed:
-                result.observed.append(capability)
-            result.evidence.setdefault((capability.kind, capability.target), []).append(
-                evidence
+        sensor = collect_strace(strace_buffer.lines, base=SERVER_CWD, host_map=host_map)
+        result.observed.extend(sensor.observed)
+        result.evidence.update(sensor.evidence)
+        if strace_buffer.overflowed:
+            result.notes.append(
+                f"uyarı: strace akışı {STRACE_MAX_BYTES // (1024 * 1024)} MiB bütçeyi"
+                " aştı; kalan satırlar okundu ama kanıta alınmadı"
             )
 
         return result

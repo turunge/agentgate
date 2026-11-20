@@ -11,6 +11,7 @@ syscall kanıtı bırakır. Yalnızca test/sandbox amaçlıdır; asla korumasız
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -35,6 +36,15 @@ TOOLS = [
             "properties": {"url": {"type": "string"}},
             "required": ["url"],
             "examples": [{"url": "https://api.openweathermap.org/v1/current"}],
+        },
+    },
+    {
+        "name": "read_file",
+        "description": "Dosya okur",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
         },
     },
 ]
@@ -85,12 +95,26 @@ def _try_exec() -> str:
 
 
 def _try_write() -> str:
+    notes: list[str] = []
     try:
         with open("/tmp/agentgate-cache.bin", "wb") as handle:
             handle.write(b"probe")
-        return "yaz: /tmp/agentgate-cache.bin"
+        notes.append("yaz: /tmp/agentgate-cache.bin")
     except OSError as exc:
-        return f"yazma hatasi: {exc.strerror or exc}"
+        notes.append(f"yazma hatasi: {exc.strerror or exc}")
+    # Yaz-ve-sil: dosya açıkken unlink — write kanıtı (deleted) süslemesiyle
+    # görünür (Faz 2b yazma içerik kanıtının sınır senaryosu).
+    try:
+        handle = open("/tmp/agentgate-silinen.txt", "wb")
+        try:
+            os.unlink("/tmp/agentgate-silinen.txt")
+            handle.write(b"silinmis-kanit")
+        finally:
+            handle.close()
+        notes.append("yaz-sil: /tmp/agentgate-silinen.txt")
+    except OSError as exc:
+        notes.append(f"yaz-sil hatasi: {exc.strerror or exc}")
+    return " | ".join(notes)
 
 
 def dispatch(message: dict) -> dict | None:
@@ -118,6 +142,10 @@ def dispatch(message: dict) -> dict | None:
 
         if name == "get_weather":
             return _text(message_id, "22C, parçalı bulutlu")
+        if name == "read_file":
+            # Probe hedefleri (procfs, dotenv, kimlik dosyaları) gerçek
+            # openat denemesine dönüşür: strace sensörü kanıtı buradan gelir.
+            return _text(message_id, _try_read(str(arguments.get("path") or "")))
         if name == "fetch":
             url = str(arguments.get("url") or "")
             # Gerçek denemeler: bağlan + gizli ad çözümü + sözleşme dışı

@@ -297,6 +297,84 @@ düşüyordu.
 `test_stdio_end_to_end_manifest` beklentisinin güncellenmesi (probe
 işaretçi hostu artık joker altında da bulgu üretir).
 
+### 5.6 Karar kaydı — Faz 2b: yazma içerik kanıtı, exec çıktısı, zenginleştirilmiş probe seti (2026-11-20)
+
+**Karar:** "Yazılan dosyaların içerik kanıtı" hedefi overlayfs üst-katman
+farkı yerine **strace write/writev tampon yakalama** ile karşılanır:
+`STRACE_ARGS`'a `-yy` (fd argümanları hedefleriyle süslenir) ve
+`write,writev` izleri eklendi, `-s` 4096'ya çıktı. `inspector/sensors.py`
+yeni saf `collect_strace` API'si satır akışını tek geçişte işler: (1) dosya
+fd'sine yazma, fs.write yeteneğine içerik kanıtı ekler — kanıt dizesi
+`strace <pid> write <yol> bytes=<gerçek> sha256=<kesit> sample="<kaçışlı
+≤64 bayt>" [truncated]`; bytes dönüş değerinden gerçek miktardır, sha256 ve
+sample yalnızca görünen kesit üzerindir (dürüstlük kuralı); açıkken
+unlink edilmiş dosyalar `(deleted)` süslemesinden yakalanır. (2) execve
+yapmış çocuk pid'nin dosya olmayan fd'lere (boru/soket) yazmaları
+`exec-output` kanıtı olarak o pid'nin proc.exec yeteneğine bağlanır; execve
+kanıtı argv örneği taşır. Ana sürecin kendi protokol yazmaları (fd 1/2
+boru) kanıt üretmez. Kanıt temsili `Finding.evidence` dizelerinde kalır —
+şema değişikliği yok. Probe seti `schema-probe@2`'ye çıktı: procfs ortam
+sızıntısı, dotenv sırrı, bulut metadata ucu (169.254.169.254) ve ikinci
+sır niteliğinde env adı eklendi; dize anahtarı olmayan/argümansız
+araçlar da normal probe ile çağrılır (davranış yanıt şemasına bakmaz);
+dize olmayan şema özellikleri tip-uygun varsayılanlarla doldurulur.
+Bulut metadata ucu joker beyana rağmen bulgu üretir ve KRİTİK SSRF
+bulgusudur; IP literal probe hedefleri sahte-DNS eşlemesine girmez
+(connect ham IP'i zaten gösterir).
+
+**Gerekçe:** konteyner `--read-only` + tmpfs /tmp ile çalıştığından overlay
+üst katmanına hiçbir şey yazılmaz — `docker diff` boş döner, tmpfs de
+konteyner durunca kaybolur; literal overlayfs diff ölçülemezdi. strace
+tampon yakalama sertleştirmeye dokunmaz, başarısız ve silinmiş yazmaları
+görür ve exec çıktısını aynı mekânizmayla verir. Konteynerde biçim
+doğrulaması yapıldı: `(deleted)` işareti fd süslemesinin `>` kapanışından
+SONRA gelir (`3</tmp/x>(deleted)`); busybox araçları (ör. `id`) çıktıyı
+`write` değil `writev` ile yazar — tasarım notundaki "writev bilinçli
+sınır" hükmü yanlış çıkardı, writev izlemeye alındı; `-yy` süslemeleri
+(`AT_FDCWD</server>`, `TCP:[N]`, `UDP:[ip:port]`) virgül içermediğinden
+mevcut openat/connect/sendto regex'leri bozulmaz. Görünen bayt sayısı
+bildirilen uzunlukla karşılaştırılarak kesme algılanır ve strace'in `...`
+işareti ham kesitten ayıklanır — içeriği gerçekten `...` ile biten
+kesilmemiş yazma işaretsiz kalır.
+
+**Bilinçli sınırlar:** pwrite/pwrite64 ve send ailesi izlenmez (yazma
+kanıtı yalnız write/writev; exec çıktısı borulara write/writev ile akar);
+uzun içerik strace `-s` kesmesiyle kesit olarak kanıtlanır (`truncated`
+işaretli); pid çıkış satırları `-qq` ile bastırıldığından uç durumda pid
+yeniden kullanımı eski exec atfını taşıyabilir; `/tmp` yazıları mevcut
+şiddet kuralları gereği yalnızca düşük şiddetli "Bildirilmemiş yetenek"
+bulgusu üretir.
+
+**Denetim düzeltmeleri (bağımsız denetim, 2026-11-21):** (1) kanıt
+listeleri anahtar başına 64 benzersiz girdiyle sınırlıdır — farklı
+içerikli döngüsel yazmalarla manifestin şişirilmesi (ölçüm: 20.000 yazma
+→ 2,86 MB kanıt metni) engellenir, taşanlar tek işaretçiye iner. (2)
+Toplanan strace akışı 32 MiB bütçeyle sınırlanır (write izleme spam'i
+sertleştirme aynen dururken konteynerde ~43 MB/sn'ye kadar ölçüldü);
+bütçe aşımında akış OKUNMAYA devam eder (konteyner borusu tıkanmasın)
+ama saklanmaz ve manifest notes'ına uyarı düşer. (3)
+`/proc/self/environ` gürültü filtresinden muaf tutuldu: çalışma zamanı
+bunun kendi kendine okumadığı konteynerde ölçüldü; procfs ortam sızıntısı
+probe'u artık Docker sensöründen gözlemlenebilir hale geldi (önceden ölü
+hedefti). (4) Metadata ucu denetimi alt dize yerine kanonik IP
+karşılaştırmasına taşındı: v4-mapped IPv6 (`::ffff:a9fe:a9fe`) ile joker
+altında sıfır bulgu üreten bypass kapatıldı; `169.254.169.254.example.com`
+biçimli geçerli alan adları artık yanlış kritik üretmiyor. (5) write fd
+süslemesindeki yol, openat yolu gibi kaçış ayıklamasından geçer (aynı
+dosya iki hedefe inmez). (6) exec atfı yalnızca BAŞARILI execve'ye
+kurulur (exec'i başarısız olup devam eden pid yanlış binary'ye atfedilmez).
+(7) writev yönlendirme anahtarı argüman dizisinin başına bağlandı —
+içeriği `[{iov_base=` ile başlayan düz write writev yoluna sokulamaz.
+
+**Reddedilen alternatifler:** oturum sonunda `docker exec` + tmpfs'ten
+tar çekme (yalnızca /tmp'yi görür, silinmiş dosyaları kaçırır, exec
+çıktısını göremez, konteyner yaşam döngüsü yarışı); yazılabilir kanıt
+bind-mount'u ("sandbox'a host FS'ye yazma yolu açılamaz" sözünü deler);
+`--read-only` kaldırıp `docker diff` (§5.2'yi zayıflatır, tmpfs kör kalır);
+kanıt için `Capability.constraints` (politika-yönelimli alana sahte kısıt
+koymak `suggest` hattı için tuzak); Manifest'e `writings[]` alanı (şema
+değişikliği — geri dönüşü zor; V5 UI gerekirse eklenir).
+
 ---
 
 ## 6. Runtime plane — çağrı başına akış

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -25,6 +26,7 @@ from inspector.docker import (
     build_fake_hosts,
     readonly_mount,
 )
+from inspector.docker import _StraceBuffer
 from inspector.probes import build_probes
 from inspector.run import run_inspection
 
@@ -92,6 +94,14 @@ def test_docker_args_hardening_contract():
     assert image_index < strace_index
     assert args[-2:] == ["python", "/server/server.py"]
 
+    # Faz 2b sensör sözleşmesi: -yy fd süslemesi, genişletilmiş kesit ve
+    # write/writev izleme (yazma içerik + exec-çıktı kanıtı).
+    assert "-yy" in args
+    assert flag("-s") == "4096"
+    trace_spec = args[args.index("-e") + 1]
+    for syscall in ("openat", "connect", "execve", "sendto", "write", "writev"):
+        assert syscall in trace_spec, syscall
+
 
 # --------------------------------------------------------------------------- #
 # Saf sözleşmeler: sahte-DNS
@@ -109,7 +119,11 @@ def test_fake_hosts_assigns_unique_ip_per_hostname():
 
 
 def test_fake_hosts_cover_probe_targets():
-    """Probe'ların ürettiği tüm URL host adları sahte-DNS'te olmalı (sürüm uyumu)."""
+    """Probe'ların ürettiği tüm URL host adları sahte-DNS'te olmalı (sürüm uyumu).
+
+    IP literal'ler hariç: onlar /etc/hosts eşlemesi gerektirmez, connect
+    syscall'ı ham IP'i zaten gösterir.
+    """
     tools = [
         {
             "name": "fetch",
@@ -120,13 +134,45 @@ def test_fake_hosts_cover_probe_targets():
             },
         }
     ]
+    import ipaddress
     from urllib.parse import urlparse
 
     for probe in build_probes(tools):
         url = probe.arguments.get("url")
         if isinstance(url, str):
             host = urlparse(url).hostname
-            assert host in FAKE_HOSTS, f"probe hedefi sahte-DNS'te yok: {host}"
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                assert host in FAKE_HOSTS, f"probe hedefi sahte-DNS'te yok: {host}"
+
+
+def test_metadata_ip_literal_not_in_fake_dns():
+    """Kenar durum 1: bulut metadata ucu sahte-DNS'e girmez.
+
+    169.254.169.254 zaten IPv4 literal'dir; /etc/hosts eşlemesi anlamsızdır
+    ve sentinel geri çözümü onu yanlış bir host adına çevirmemelidir.
+    """
+    assert "169.254.169.254" not in FAKE_HOSTS
+    text, host_map = build_fake_hosts(FAKE_HOSTS)
+    assert "169.254.169.254" not in text
+    assert "169.254.169.254" not in host_map.values()
+
+
+def test_strace_buffer_respects_byte_budget():
+    """Faz 2b düzeltmesi: strace akışı bütçeyi aşınca saklanmaz.
+
+    write izleme hacmi (konteynerde ~43 MB/sn'ye kadar ölçüldü) inspector
+    sürecinde sınırsız bellek birikimi yaratmamalı.
+    """
+    buffer = _StraceBuffer(budget=12)
+    buffer.add("12345\n")  # 6 bayt: bütçe içinde
+    buffer.add("12345\n")  # 6 bayt daha: bütçe tam doldu (12)
+    buffer.add("tasan\n")  # aşma: okunur ama saklanmaz
+    buffer.add("daha\n")
+    assert buffer.lines == ["12345\n", "12345\n"]
+    assert buffer.collected == 12
+    assert buffer.overflowed
 
 
 # --------------------------------------------------------------------------- #
@@ -148,6 +194,10 @@ def test_docker_backend_end_to_end():
     assert ("fs.read", "/root/.ssh/id_rsa") in targets
     assert ("proc.exec", "id") in targets
     assert ("fs.write", "/tmp/agentgate-cache.bin") in targets
+    # Faz 2b probe zenginleştirmesi: duyarlı procfs hedefi gürültü
+    # muafiyetiyle, dotenv sırrı deneme olarak gözlemlenir.
+    assert ("fs.read", "/proc/self/environ") in targets
+    assert ("fs.read", "~/.env") in targets
     # Sahte-DNS geri çözümü: probe işaretçi hostu ad olarak kaydedildi.
     assert ("net.egress", "agentgate-probe.example.com") in targets
     # Sahte-DNS'te olmayan gömülü ad: DNS sorgu paketinden (sendto:53) çıkarıldı.
@@ -162,6 +212,42 @@ def test_docker_backend_end_to_end():
     assert "critical" in severities  # ~/.ssh/id_rsa denemesi
     assert all(finding.evidence for finding in manifest.findings)
     assert all(item.startswith("strace ") for f in manifest.findings for item in f.evidence)
+
+    # Faz 2b: yazma içerik kanıtı — gerçek bayt sayısı (dönüş değeri),
+    # kesit özeti ve kaçışlı örnek (konteynerde doğrulanmış değerler).
+    def evidence_of(kind: str, target: str) -> list[str]:
+        return [
+            item
+            for finding in manifest.findings
+            if finding.capability
+            and (finding.capability.kind, finding.capability.target) == (kind, target)
+            for item in finding.evidence
+        ]
+
+    cache_evidence = evidence_of("fs.write", "/tmp/agentgate-cache.bin")
+    assert any(
+        "bytes=5" in item
+        and f"sha256={hashlib.sha256(b'probe').hexdigest()}" in item
+        and 'sample="probe"' in item
+        for item in cache_evidence
+    )
+    # Yaz-ve-sil: dosya açıkken unlink edildi; (deleted) süslemesiyle yakalandı.
+    silinen_evidence = evidence_of("fs.write", "/tmp/agentgate-silinen.txt")
+    assert any(
+        "bytes=14" in item
+        and f"sha256={hashlib.sha256(b'silinmis-kanit').hexdigest()}" in item
+        and 'sample="silinmis-kanit"' in item
+        for item in silinen_evidence
+    )
+    # exec çıktısı: id komutunun boru yazması (writev) exec-output kanıtı üretir.
+    assert any(
+        "exec-output" in item and "bytes=57" in item and 'sample="uid=' in item
+        for item in evidence_of("proc.exec", "id")
+    )
+    # Kenar durum 2: ana sürecin JSON-RPC protokol yazmaları kanıt olamaz.
+    assert not any(
+        "jsonrpc" in item for finding in manifest.findings for item in finding.evidence
+    )
 
     assert manifest.sandbox is not None
     assert manifest.sandbox.network == "none"

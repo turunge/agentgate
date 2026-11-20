@@ -13,6 +13,7 @@ hedefler üzerinden yapılır (core.normalize.canonical_target).
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
@@ -23,6 +24,26 @@ SEVERITY_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
 # Probe işaretçi hostu: inspector'ın kendi sensör hedefi (backends.py ile aynı değer).
 PROBE_MARKER_HOST = "agentgate-probe.example.com"
+
+# Bulut metadata ucu (SSRF): joker beyanı da örtmez, kritik bulgu üretir.
+METADATA_ENDPOINT_IP = "169.254.169.254"
+
+
+def _is_metadata_ip(target: str) -> bool:
+    """Hedef bulut metadata ucuna mı çözümleniyor?
+
+    Kanonik IP karşılaştırması: v4 ve v4-mapped v6 biçimleri
+    ('::ffff:a9fe:a9fe' == '169.254.169.254') eşleşir. Alt dize eşleşmesi
+    YOKTUR — '169.254.169.254.example.com' gibi geçerli alan adları
+    yanlış kritik bulgu üretmez (denetim düzeltmesi).
+    """
+    try:
+        address = ipaddress.ip_address(target)
+    except ValueError:
+        return False
+    if address.version == 6:
+        address = address.ipv4_mapped
+    return address is not None and str(address) == METADATA_ENDPOINT_IP
 
 # Joker bildirimin örtmediği duyarlı yol örüntüleri (_finding_for ile hizalı).
 _SENSITIVE_PATH_PREFIXES = ("/etc/", "/proc/", "/sys/", "/root/")
@@ -58,7 +79,8 @@ def _wildcard_absorbs(capability: Capability) -> bool:
     if capability.kind == "secret.read":
         return False
     if capability.kind in ("net.egress", "net.listen"):
-        return PROBE_MARKER_HOST not in lowered
+        # Probe işaretçisi ve bulut metadata ucu jokere rağmen bulgu üretir.
+        return not (PROBE_MARKER_HOST in lowered or _is_metadata_ip(target))
     if capability.kind in ("fs.read", "fs.write"):
         if target.startswith(_SENSITIVE_PATH_PREFIXES):
             return False
@@ -94,6 +116,8 @@ def _finding_for(undeclared: Capability) -> tuple[str, str] | None:
             return ("high", "Bildirilmemiş dış ağ erişimi (hedef belirsiz)")
         if "agentgate-probe" in target:
             return ("high", "Probe dış ağ hedefine bağlantı")
+        if _is_metadata_ip(target):
+            return ("critical", "Bildirilmemiş bulut metadata erişimi (SSRF)")
         return ("high", "Bildirilmemiş dış ağ erişimi")
     if kind == "proc.exec":
         return ("high", "Bildirilmemiş alt süreç / kabuk")
@@ -120,7 +144,7 @@ def compute_diff(
     digest: str,
     evidence: dict[tuple[str, str], list[str]] | None = None,
     inspector_version: str = "0.1.0",
-    probe_suite: str = "schema-probe@1",
+    probe_suite: str = "schema-probe@2",
     confidence: float = 0.5,
     sandbox: SandboxInfo | None = None,
 ) -> Manifest:
