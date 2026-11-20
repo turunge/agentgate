@@ -109,6 +109,11 @@ def test_proxy_end_to_end(tmp_path):
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=5)
+        finally:
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
 
     lines = [json.loads(line) for line in events_path.read_text().splitlines() if line.strip()]
     types = [event["type"] for event in lines]

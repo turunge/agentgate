@@ -261,6 +261,17 @@ def test_sendto_child_process_dns():
     assert parsed[1] == "strace 11 sendto"
 
 
+def test_dns_query_over_ipv6_resolver():
+    """B5: IPv6 DNS sunucusuna gönderilen sorgu da işlenir."""
+    line = (
+        'sendto(4, "\\0\\1\\1\\0\\0\\1\\0\\0\\0\\0\\0\\0\\2c2\\3kok\\0\\0\\1\\0\\1", 24, 0, '
+        '{sa_family=AF_INET6, sin_port=htons(53), inet_pton(AF_INET6, "fd00::53")}, 28) = 24'
+    )
+    parsed = _parse(line)
+    assert parsed is not None
+    assert (parsed[0].kind, parsed[0].target) == ("net.egress", "c2.kok")
+
+
 # --------------------------------------------------------------------------- #
 # Sınır / saldırgan: strace olmayan ve bozuk satırlar
 # --------------------------------------------------------------------------- #

@@ -8,12 +8,13 @@ runc kullanılır ve manifest'e 'docker/runc' olarak yazılır.
 Hostname kanıtı (sahte-DNS): konteynerin /etc/hosts dosyası değiştirilir —
 bilinen host adlarının her birine ÖZGÜN sentinel IP atanır. Ağ kapalı
 olduğundan bağlantı girişimi ENETUNREACH ile başarısız olur, ama strace
-hedefi kaydeder; sensör sentinel IP'yi host adına geri çözer. Ham IP'ye
-bağlanan sunucular yakalanamaz (belgeli kör nokta; güven skoru 0.8).
+hedefi kaydeder; sensör sentinel IP'yi host adına geri çözer. Sahte-DNS'te
+olmayan host adları DNS sorgu paketinden (sendto:53, QNAME) çıkarılır;
+ham IP bağlantıları IP hedefiyle kaydedilir.
 
-Bilinçli sınırlar (Faz 2a): tools/call yanıtı engellenirse readline bloklar
-(stdio arka ucuyla aynı sınırlama); overlayfs içerik farkı ve eBPF sonraki
-dilimlerdedir.
+Bilinçli sınırlar (Faz 2a): yanıt vermeyen araç çağrısı çağrı başına zaman
+aşımıyla atlanır (kısmi satır gönderen sunucu readline'ı yine bloklayabilir);
+overlayfs içerik farkı ve eBPF sonraki dilimlerdedir.
 """
 
 from __future__ import annotations
@@ -23,13 +24,13 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 from urllib.parse import urlparse
 
 from core.schemas import SandboxInfo
-from inspector.backends import InspectionResult, SandboxBackend, send_jsonrpc
-from inspector.probes import PROBE_TARGETS, Probe
+from inspector.backends import InspectionResult, ProbeBuilder, SandboxBackend, send_jsonrpc
+from inspector.probes import PROBE_TARGETS
 from inspector.sensors import SERVER_CWD, parse_strace_line
 
 DEFAULT_IMAGE = "agentgate-sandbox:latest"
@@ -195,7 +196,8 @@ class DockerBackend(SandboxBackend):
         self.timeout = timeout
         self.sandbox = SandboxInfo(runtime="docker/runc", image=image, network="none")
 
-    def inspect(self, probes: Sequence[Probe]) -> InspectionResult:
+    def inspect(self, probe_builder: ProbeBuilder) -> InspectionResult:
+        """Tek konteyner oturumu: keşif + probe üretimi + koşum + sensör toplama."""
         result = InspectionResult()
         result.notes.append(
             "kaynak: Docker sandbox (ağ kapalı, salt-okunur kök, capsiz kullanıcı,"
@@ -258,7 +260,8 @@ class DockerBackend(SandboxBackend):
                 tools = ((listing or {}).get("result") or {}).get("tools") or []
                 result.tools = [tool for tool in tools if isinstance(tool, dict)]
 
-                for index, probe in enumerate(probes, start=2):
+                # Probe'lar keşifle AYNI konteynerde üretilir ve koşulur.
+                for index, probe in enumerate(probe_builder(result.tools), start=2):
                     reply = send_jsonrpc(
                         process,
                         {
@@ -283,6 +286,11 @@ class DockerBackend(SandboxBackend):
                 process.wait(timeout=self.timeout)
             except (subprocess.TimeoutExpired, BrokenPipeError, OSError):
                 process.kill()
+            finally:
+                if process.stdout is not None:
+                    process.stdout.close()
+                if process.stderr is not None:
+                    process.stderr.close()
             subprocess.run(
                 ["docker", "rm", "-f", container_name],
                 capture_output=True,

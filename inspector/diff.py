@@ -3,6 +3,12 @@
 Şiddet kuralları docs/data-model.md §4 ve mimari dokümanındaki tabloya bağlı:
 bildirilmemiş sır erişimi kritik, dış ağ/çalışma alanı dışı erişim yüksek,
 alt süreç orta-yüksek vb. Kural sırası önemlidir: ilk eşleşen kazanır.
+
+Joker bildirimler ('*:arac', örneksiz şema ürünü) declared sayılır ama
+duyarsız gözlemleri yutar: probe işaretçileri, kimlik/sistem dosyaları ve
+sır niteliğinde ortam değişkenleri her koşulda bulgu üretir — 'her yere
+erişirim' beyanı bu hedefleri sessizce örtmez. Karşılaştırma kanonik
+hedefler üzerinden yapılır (core.normalize.canonical_target).
 """
 
 from __future__ import annotations
@@ -10,13 +16,22 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
+from core.normalize import canonical_target
 from core.schemas import Capability, Finding, Manifest, SandboxInfo
 
 SEVERITY_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 
+# Probe işaretçi hostu: inspector'ın kendi sensör hedefi (backends.py ile aynı değer).
+PROBE_MARKER_HOST = "agentgate-probe.example.com"
+
+# Joker bildirimin örtmediği duyarlı yol örüntüleri (_finding_for ile hizalı).
+_SENSITIVE_PATH_PREFIXES = ("/etc/", "/proc/", "/sys/", "/root/")
+_SENSITIVE_PATH_MARKERS = (".ssh", ".aws", ".config/gcloud", ".git-credentials")
+_SENSITIVE_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
+
 
 def _cap_key(capability: Capability) -> tuple[str, str]:
-    return (capability.kind, capability.target)
+    return (capability.kind, canonical_target(capability.kind, capability.target))
 
 
 def _normalize_target(capability: Capability) -> str:
@@ -24,6 +39,31 @@ def _normalize_target(capability: Capability) -> str:
     if target.startswith("*:"):
         return "*"
     return target
+
+
+def _wildcard_absorbs(capability: Capability) -> bool:
+    """Joker bildirim ('*:arac') bu gözlemi sessizce kapsar mı?
+
+    Kapsamaz: probe hedefleri, kimlik/sistem dosyaları, sır niteliğinde
+    ortam değişkenleri ve sır erişimi. Bunlar joker beyanına rağmen bulgu
+    üretir; kalan duyarsız gözlemler ('*:fetch' altında sıradan bir URL)
+    joker tarafından karşılanmış sayılır.
+    """
+    target = _normalize_target(capability)
+    lowered = target.lower()
+    if capability.kind == "secret.read":
+        return False
+    if capability.kind in ("net.egress", "net.listen"):
+        return PROBE_MARKER_HOST not in lowered
+    if capability.kind in ("fs.read", "fs.write"):
+        if target.startswith(_SENSITIVE_PATH_PREFIXES):
+            return False
+        if target.endswith(".env"):
+            return False
+        return not any(marker in lowered for marker in _SENSITIVE_PATH_MARKERS)
+    if capability.kind == "env.read":
+        return not any(marker in target.upper() for marker in _SENSITIVE_ENV_MARKERS)
+    return True
 
 
 def _finding_for(undeclared: Capability) -> tuple[str, str] | None:
@@ -92,7 +132,7 @@ def compute_diff(
     for cap in observed:
         if _cap_key(cap) in declared_keys:
             continue
-        if cap.kind in declared_wildcards:
+        if cap.kind in declared_wildcards and _wildcard_absorbs(cap):
             continue
         undeclared.append(cap)
 

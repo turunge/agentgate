@@ -103,8 +103,8 @@ def _contexts(
         command = args.get("command") or args.get("cmd")
         env_name = None
         if capability is not None and capability.kind == "env.read":
-            env_name = args.get("name") or args.get("variable")
-        path = args.get("path") or args.get("file")
+            env_name = args.get("name") or args.get("variable") or args.get("key")
+        path = args.get("path") or args.get("file") or args.get("filename")
 
         yield event, PolicyContext(
             capability=capability.kind if capability else None,

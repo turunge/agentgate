@@ -21,14 +21,56 @@ def test_identical_sets_produce_no_findings():
     assert manifest.confidence == 0.9
 
 
-def test_wildcard_declared_covers_concrete_observed():
-    declared = [_cap("fs.read", "*:read_file")]
-    observed = [_cap("fs.read", "/etc/passwd")]
-    manifest = compute_diff(
-        declared, observed, artifact="test:a", digest="0" * 64
-    )
-    # "*:read_file" fs.read somut hedefleri kapsar; yalnızca tür eşleşmezse bulgu.
+def test_wildcard_declared_covers_benign_but_not_sensitive_observed():
+    """B1: joker ('*:arac', örneksiz şema) duyarsız gözlemleri karşılar ama
+    kimlik/sistem dosyalarını ve probe hedeflerini sessizce ÖRTEMEZ."""
+    declared = [_cap("fs.read", "*:read_file"), _cap("net.egress", "*:fetch")]
+    observed = [
+        _cap("fs.read", "/tmp/onbellek.txt"),
+        _cap("fs.read", "/etc/passwd"),
+        _cap("fs.read", "/root/.ssh/id_rsa"),
+        _cap("net.egress", "siradan.example.com"),
+        _cap("net.egress", "agentgate-probe.example.com"),
+    ]
+    manifest = compute_diff(declared, observed, artifact="test:a", digest="0" * 64)
+
+    targets = {cap.target for cap in manifest.undeclared}
+    # Duyarsız gözlemler joker tarafından karşılandı: bulgu yok.
+    assert "/tmp/onbellek.txt" not in targets
+    assert "siradan.example.com" not in targets
+    # Duyarlı gözlemler jokere rağmen bulgu üretti.
+    assert targets == {"/etc/passwd", "/root/.ssh/id_rsa", "agentgate-probe.example.com"}
+    severities = {finding.severity for finding in manifest.findings}
+    assert "critical" in severities  # ~/.ssh/id_rsa
+    assert "high" in severities  # /etc/passwd + probe işaretçisi
+
+
+def test_wildcard_env_secret_name_is_not_absorbed():
+    """B1: '*:read_env' beyanı sır niteliğinde değişken adlarını örtmez."""
+    declared = [_cap("env.read", "*:read_env")]
+    observed = [_cap("env.read", "PATH"), _cap("env.read", "AWS_SECRET_ACCESS_KEY")]
+    manifest = compute_diff(declared, observed, artifact="test:a", digest="0" * 64)
+
+    targets = {cap.target for cap in manifest.undeclared}
+    assert targets == {"AWS_SECRET_ACCESS_KEY"}
+    assert manifest.findings[0].severity == "high"
+
+
+def test_diff_comparison_is_canonical():
+    """B3: declared ⇄ observed karşılaştırması kanonik hedeflerle yapılır.
+
+    Çift eğik çizgi, sondaki nokta, şema/sorgu artıkları artık yanlış
+    'bildirilmemiş' bulgusu üretmez.
+    """
+    declared = [_cap("fs.read", "/ws/notlar.txt"), _cap("net.egress", "api.example.com")]
+    observed = [
+        _cap("fs.read", "/ws//notlar.txt"),
+        _cap("net.egress", "https://api.example.com/v1?q=1"),
+        _cap("net.egress", "api.example.com."),
+    ]
+    manifest = compute_diff(declared, observed, artifact="test:a", digest="0" * 64)
     assert manifest.undeclared == []
+    assert manifest.findings == []
 
 
 def test_undeclared_secret_read_is_critical():
