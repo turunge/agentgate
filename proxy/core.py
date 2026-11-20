@@ -12,8 +12,8 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from core.normalize import normalize_command
-from core.policy import Policy, PolicyContext, decide
+from core.normalize import command_in_allowlist, normalize_command
+from core.policy import Decision, Policy, PolicyContext, decide
 from core.schemas import Capability
 from proxy.capabilities import estimate_risk, resolve_capability
 from proxy.events import EventStore, canonical_json, new_ulid
@@ -21,6 +21,29 @@ from proxy.events import EventStore, canonical_json, new_ulid
 DENY_ERROR_CODE = -32001
 APPROVAL_ERROR_CODE = -32002
 TAINT_WINDOW_SECONDS = 60.0
+
+EXEC_ALLOWLIST_FLOOR_RULE = "hard:exec-allowlist"
+
+
+def enforce_exec_allowlist_floor(
+    decision: Decision, capability: Capability, context: PolicyContext
+) -> Decision:
+    """Savunma derinliği: allowlist dışı proc.exec asla SESSİZCE izin verilemez.
+
+    Politika koşulsuz 'allow' derse bile komut zinciri allowlist'e
+    takılıyorsa karar deny'e iner. approve/deny kararları değişmez: insan
+    onayı kapısı açık kalır. Proxy ve replay aynı işlevi paylaşır —
+    aksi halde 'aynı olay -> aynı karar' değişmezi kırılırdı.
+    """
+    if decision.decision != "allow" or capability.kind != "proc.exec":
+        return decision
+    if context.command is None or context.in_allowlist:
+        return decision
+    return Decision(
+        "deny",
+        rule_id=EXEC_ALLOWLIST_FLOOR_RULE,
+        reason="Allowlist dışı komut zinciri otomatik izinle geçemez (savunma derinliği)",
+    )
 
 
 @dataclass
@@ -32,7 +55,14 @@ class _PendingCall:
 
     @property
     def taints_session(self) -> bool:
-        return self.capability.kind == "net.egress"
+        # Dış içerik (net.egress) 'untrusted_web', yerel dosya içeriği
+        # (fs.read) 'file' taint'i üretir: lethal trifecta ikisini de
+        # politikada kullanabilir.
+        return self.capability.kind in ("net.egress", "fs.read")
+
+    @property
+    def taint_label(self) -> str:
+        return "untrusted_web" if self.capability.kind == "net.egress" else "file"
 
 
 def _extract_text(result: Any) -> str:
@@ -109,6 +139,7 @@ class ProxyCore:
         )
 
         decision = decide(self.policy, context)
+        decision = enforce_exec_allowlist_floor(decision, capability, context)
         self.store.append(
             {
                 "actor": "system",
@@ -143,7 +174,10 @@ class ProxyCore:
             window.popleft()
 
         command = args.get("command") or args.get("cmd")
-        in_allowlist = bool(command) and normalize_command(str(command)) in self.shell_allowlist
+        in_allowlist = (
+            bool(command)
+            and command_in_allowlist(str(command), self.shell_allowlist)
+        )
 
         env_name = None
         if capability.kind == "env.read":
@@ -221,7 +255,7 @@ class ProxyCore:
         )
 
         if pending.taints_session and "error" not in message:
-            self.tainted.add("untrusted_web")
+            self.tainted.add(pending.taint_label)
             segment_id = new_ulid()
             self.store.append(
                 {
@@ -232,7 +266,7 @@ class ProxyCore:
                     "payload": {
                         "segment": {
                             "segment_id": segment_id,
-                            "trust": "untrusted_web",
+                            "trust": pending.taint_label,
                             "source_ref": f"{pending.tool} çıktısı",
                             "content_sha256": hashlib.sha256(
                                 digest_source.encode("utf-8")
