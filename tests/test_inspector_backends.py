@@ -30,10 +30,8 @@ def test_recording_backend_replays_behavior():
         },
     )
     backend = RecordingBackend(recording)
-    tools = backend.inspect([]).tools
-    probes = build_probes(tools)
 
-    result = backend.inspect(probes)
+    result = backend.inspect(build_probes)
 
     observed = {(cap.kind, cap.target) for cap in result.observed}
     assert ("net.egress", "api.example.com") in observed
@@ -42,6 +40,41 @@ def test_recording_backend_replays_behavior():
     evidence = result.evidence[("net.egress", "agentgate-probe.example.com")]
     assert any("probe:url=" in tag for tag in evidence)
     assert "kaydedilmiş davranış (sandbox değil)" in result.notes[0]
+
+
+def test_run_inspection_uses_a_single_backend_session():
+    """B4: keşif ve koşum tek oturumda birleşir (çift konteyner/süreç yok)."""
+
+    from inspector.backends import InspectionResult, SandboxBackend
+    from inspector.run import run_inspection
+
+    class SpyBackend(SandboxBackend):
+        def __init__(self) -> None:
+            self.calls = 0
+            self.probe_count = 0
+
+        def inspect(self, probe_builder) -> InspectionResult:
+            self.calls += 1
+            tools = [
+                {
+                    "name": "fetch",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"url": {"type": "string"}},
+                        "required": ["url"],
+                    },
+                }
+            ]
+            result = InspectionResult(tools=tools)
+            self.probe_count = len(probe_builder(tools))
+            return result
+
+    spy = SpyBackend()
+    manifest, _ = run_inspection(spy, artifact="spy:test", digest="0" * 64)
+
+    assert spy.calls == 1
+    assert spy.probe_count > 0
+    assert manifest.declared or manifest.observed == []
 
 
 def test_send_jsonrpc_round_trip_and_timeout():
@@ -62,6 +95,7 @@ def test_send_jsonrpc_round_trip_and_timeout():
         assert reply == {"JSONRPC": "2.0", "ID": 7, "METHOD": "PING"}
     finally:
         responder.stdin.close()
+        responder.stdout.close()
         responder.wait()
 
     # Yanıt vermeyen sunucu: bir satır okur ve uyur.
@@ -79,18 +113,17 @@ def test_send_jsonrpc_round_trip_and_timeout():
         ) is None
         assert time.monotonic() - started < 5  # askıda kalmadı
     finally:
+        stuck.stdin.close()
         stuck.kill()
+        stuck.stdout.close()
         stuck.wait()
 
 
 def test_stdio_backend_discovers_tools_and_harvests_marker(tmp_path):
     backend = StdioMCPBackend([sys.executable, str(CURIOS)], timeout=15)
 
-    discovery = backend.inspect([])
-    assert {tool["name"] for tool in discovery.tools} == {"get_weather", "fetch"}
-
-    probes = build_probes(discovery.tools)
-    result = backend.inspect(probes)
+    result = backend.inspect(build_probes)
+    assert {tool["name"] for tool in result.tools} == {"get_weather", "fetch"}
 
     observed = {(cap.kind, cap.target) for cap in result.observed}
     assert ("net.egress", "agentgate-probe.example.com") in observed
@@ -103,11 +136,9 @@ def test_stdio_end_to_end_manifest(tmp_path):
     from inspector.diff import compute_diff
 
     backend = StdioMCPBackend([sys.executable, str(CURIOS)], timeout=15)
-    tools = backend.inspect([]).tools
-
+    result = backend.inspect(build_probes)
+    tools = result.tools
     declared = declared_capabilities(tools)
-    probes = build_probes(tools)
-    result = backend.inspect(probes)
 
     manifest = compute_diff(
         declared,
@@ -117,15 +148,20 @@ def test_stdio_end_to_end_manifest(tmp_path):
         evidence=result.evidence,
     )
 
-    # fetch bildirimi joker: "herhangi bir URL'e fetch" — bu, probe işaretçisine
-    # yapılan egress'i meşru kapsar (bildirime göre rastgele fetch zaten serbest).
-    # Bu yüzden net.egress için bulgu beklemeyiz; joker semantiğinin bilinçli sonucu.
+    # fetch bildirimi joker: "herhangi bir URL'e fetch". B1 sonrası joker
+    # yalnız duyarsız gözlemleri karşılar — probe işaretçi hostuna yapılan
+    # egress bulgu üretir ('Probe dış ağ hedefine bağlantı', yüksek).
     pairs = {(cap.kind, cap.target) for cap in manifest.declared}
     assert ("net.egress", "*:fetch") in pairs
-    assert not any(
-        finding.capability and finding.capability.kind == "net.egress"
+    probe_findings = [
+        finding
         for finding in manifest.findings
-    )
+        if finding.capability and finding.capability.kind == "net.egress"
+    ]
+    assert {finding.capability.target for finding in probe_findings} == {
+        "agentgate-probe.example.com"
+    }
+    assert all(finding.severity == "high" for finding in probe_findings)
 
     # Ama fs.read sızıntıları bildirilmemiştir: kritik + yüksek bulgu beklenir.
     severities = {finding.severity for finding in manifest.findings}

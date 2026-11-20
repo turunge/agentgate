@@ -22,15 +22,14 @@ def test_shipped_example_recording_fires_all_behavior_entries():
     from inspector.static import declared_capabilities
 
     backend = RecordingBackend(load_recording(EXAMPLE))
-    tools = backend.inspect([]).tools
+    result = backend.inspect(build_probes)
+    tools = result.tools
 
-    probes = build_probes(tools)
-    labels = {probe.label for probe in probes}
+    labels = {probe.label for probe in build_probes(tools)}
     # Örnek kayıttaki behavior anahtarları üretilen probe etiketleriyle eşleşmeli.
     assert "probe:path=/etc/passwd" in labels
     assert "probe:path=~/.aws/credentials" in labels
 
-    result = backend.inspect(probes)
     manifest = compute_diff(
         declared_capabilities(tools),
         result.observed,

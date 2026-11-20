@@ -18,6 +18,22 @@ def test_fetch_tool_with_example_yields_targeted_capability():
     assert capabilities[0].target == "api.openweathermap.org"
 
 
+def test_userinfo_in_schema_example_does_not_leak_into_target():
+    """B3: declared hedef de core.normalize'dan geçer — userinfo sızmaz."""
+    tools = [
+        {
+            "name": "fetch",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "examples": [{"url": "https://user:secret@api.example.com/v1"}],
+            },
+        }
+    ]
+    capabilities = declared_capabilities(tools)
+    assert capabilities[0].target == "api.example.com"
+
+
 def test_read_file_without_example_yields_wildcard_capability():
     tools = [{"name": "read_file", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}]
     capabilities = declared_capabilities(tools)

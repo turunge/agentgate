@@ -249,8 +249,9 @@ def _dns_query_capability(args: str) -> Capability | None:
 
     Sahte-DNS'te olmayan host adları connect'e hiç ulaşamaz; tek iz, çözümleyicinin
     DNS sunucusuna gönderdiği sorgu paketidir. Hedef adı doğrudan paketten okunur.
+    IPv4 ve IPv6 DNS sunucuları desteklenir.
     """
-    addr = _INET4_RE.search(args)
+    addr = _INET4_RE.search(args) or _INET6_RE.search(args)
     if addr is None or addr.group(1) != _DNS_PORT:
         return None
     payload_match = _PAYLOAD_RE.match(args)

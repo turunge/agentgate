@@ -254,8 +254,11 @@ def test_exampleless_schema_attack_gated_behind_approve():
 
         # Joker şemadan doğal yoldan türemeli (elle manifest'e yazılmamalı).
         assert manifest.declared == [Capability(kind=kind, target=f"*:{tool_name}")], tool_name
-        # Joker tür gözlemleri yuttuğu için bulgu üretilmez: deny kuralı da yoktur,
-        # approve kapısı tek savunma hattıdır.
+        # Joker duyarsız gözlemleri yutar (B1): bu senaryodaki hedefler
+        # sıradan olduğu için bulgu ve deny kuralı oluşmaz — bu hedefler
+        # için approve kapısı tek savunma hattıdır. Duyarlı hedefler
+        # (probe işaretçisi, kimlik dosyası, sır env) jokere rağmen bulgu
+        # üretir; bkz. test_inspector_diff.py B1 testleri.
         assert manifest.findings == [], tool_name
 
         policy = suggest_policy(manifest)

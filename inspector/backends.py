@@ -18,13 +18,18 @@ from __future__ import annotations
 import json
 import select
 import subprocess
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any
 
 from core.schemas import Capability, SandboxInfo
 from inspector.probes import Probe
 
 PROBE_MARKER_HOST = "agentgate-probe.example.com"
+
+# tools/list çıktısından probe üreten geri çağırım: arka uç, keşif ve koşumu
+# TEK oturumda (aynı süreç/konteyner) birleştirmek için kullanır.
+ProbeBuilder = Callable[[list[dict[str, Any]]], Sequence[Probe]]
 
 
 @dataclass
@@ -38,6 +43,10 @@ class InspectionResult:
 class SandboxBackend:
     """Artefaktı çalıştırıp gözlenen yetenekleri döndüren arka uç sözleşmesi.
 
+    inspect(probe_builder) tek oturumda çalışır: araç keşfi (tools/list),
+    probe üretimi ve koşum aynı süreçte/konteynerde olur. Keşif için ayrı
+    koşum (Docker'da ikinci konteyner, stdio'da ikinci alt süreç) yapılmaz.
+
     `sandbox`: varsa manifest'e yazılacak sandbox bilgisi (runtime/imaj/ağ).
     `confidence`: arka ucun sensör kalitesine dayalı güven skoru.
     """
@@ -45,7 +54,7 @@ class SandboxBackend:
     sandbox: SandboxInfo | None = None
     confidence: float = 0.5
 
-    def inspect(self, probes: Sequence[Probe]) -> InspectionResult:
+    def inspect(self, probe_builder: ProbeBuilder) -> InspectionResult:
         raise NotImplementedError
 
 
@@ -96,12 +105,12 @@ class RecordingBackend(SandboxBackend):
         self.recording = recording
         self.executed_probes: list[str] = []
 
-    def inspect(self, probes: Sequence[Probe]) -> InspectionResult:
+    def inspect(self, probe_builder: ProbeBuilder) -> InspectionResult:
         result = InspectionResult(tools=list(self.recording.tools))
         result.notes.append("kaynak: kaydedilmiş davranış (sandbox değil)")
         result.notes.extend(self.recording.notes)
 
-        for probe in probes:
+        for probe in probe_builder(self.recording.tools):
             self.executed_probes.append(f"{probe.tool}/{probe.label}")
             for capability in self.recording.behavior.get(probe.label, []):
                 key = (capability.kind, capability.target)
@@ -134,7 +143,7 @@ class StdioMCPBackend(SandboxBackend):
     def _send(self, process: subprocess.Popen, message: dict[str, Any]) -> dict[str, Any] | None:
         return send_jsonrpc(process, message, timeout=self.timeout)
 
-    def inspect(self, probes: Sequence[Probe]) -> InspectionResult:
+    def inspect(self, probe_builder: ProbeBuilder) -> InspectionResult:
         result = InspectionResult()
         result.notes.append("kaynak: stdio alt süreç (izolasyon yok, Faz 2'de değişir)")
 
@@ -170,7 +179,8 @@ class StdioMCPBackend(SandboxBackend):
             tools = ((listing or {}).get("result") or {}).get("tools") or []
             result.tools = [tool for tool in tools if isinstance(tool, dict)]
 
-            for index, probe in enumerate(probes, start=2):
+            # Probe'lar keşifle AYNI oturumda üretilir ve koşulur.
+            for index, probe in enumerate(probe_builder(result.tools), start=2):
                 reply = self._send(
                     process,
                     {
@@ -192,6 +202,9 @@ class StdioMCPBackend(SandboxBackend):
                 process.wait(timeout=self.timeout)
             except (subprocess.TimeoutExpired, BrokenPipeError, OSError):
                 process.kill()
+            finally:
+                if process.stdout is not None:
+                    process.stdout.close()
 
         return result
 

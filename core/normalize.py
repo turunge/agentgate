@@ -7,6 +7,7 @@ yapılır. Kural: normalizasyon burada yaşar, başka yerde kopyalanmaz.
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import shlex
 from fnmatch import fnmatchcase
@@ -78,16 +79,18 @@ def glob_match(pattern: str, value: str) -> bool:
 
 
 def normalize_host(target: str) -> str:
-    """Şema, URL, yol, userinfo ve port artıklarını temizler; küçük harfe indirir.
+    """Şema, URL, yol, sorgu, userinfo ve port artıklarını temizler; küçük harfe indirir.
 
-    'https://user@api.example.com/x' -> 'api.example.com': userinfo
+    'https://user@api.example.com/x?q=1#f' -> 'api.example.com': userinfo
     (user:pass@) kimlik doğrulama verisidir, hedef değildir — bırakılırsa
-    meşru URL'ler kural eşleşmesinde yanlış reddedilirdi.
+    meşru URL'ler kural eşleşmesinde yanlış reddedilirdi. Sorgu ve fragment
+    ('?x=1', '#f') yol içermeyen URL'lerde de atılmalıdır.
     """
     t = target.strip().lower()
     if "://" in t:
         t = t.split("://", 1)[1]
-    t = t.split("/", 1)[0]
+    for separator in ("/", "?", "#"):
+        t = t.split(separator, 1)[0]
     if "@" in t:
         t = t.rsplit("@", 1)[-1]
     return t.rstrip(".")
@@ -129,6 +132,25 @@ def normalize_command(command: str) -> str:
     if not stripped:
         return ""
     return os.path.basename(stripped.split()[0])
+
+
+# --------------------------------------------------------------------------- #
+# Yetenek hedefi kanonikleştirme (diff karşılaştırmaları)
+# --------------------------------------------------------------------------- #
+
+
+def canonical_target(kind: str, target: str) -> str:
+    """Yetenek hedefini karşılaştırma için kanonikleştirir.
+
+    Host türlerinde normalize_host; yol türlerinde '~' GENİŞLETİLMEYEN
+    posixpath.normpath ('/ws//x' == '/ws/x'); öteki türler tam eşleşir.
+    Declared ⇄ observed diff'i bu biçim üzerinden yapılır (inspector/diff.py).
+    """
+    if kind in ("net.egress", "net.listen"):
+        return normalize_host(target)
+    if kind in ("fs.read", "fs.write"):
+        return posixpath.normpath(target)
+    return target
 
 
 # --------------------------------------------------------------------------- #

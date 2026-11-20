@@ -26,7 +26,7 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 175 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 184 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: overlayfs içerik farkı, eBPF sensör | ⬜ |
 | UI | ⬜ |
 
@@ -65,12 +65,12 @@ docker/
   Dockerfile       # agentgate-sandbox imgesi (python:3.12-alpine + strace)
 recordings/        # RecordingBackend için örnek davranış kayıtları
 tests/
-  test_policy.py      # 13 senaryo + semantik testleri
-  test_normalize.py
-  test_schemas.py     # şema ↔ model ayrışma kontrolü
-  test_events.py      # hash-chain + redaksiyon
-  test_proxy_core.py  # karar akışı, taint, kısıtlar
-  test_proxy_e2e.py   # gerçek süreçlerle uçtan uca
+  test_policy.py test_normalize.py test_schemas.py   # çekirdek sözleşmeler
+  test_events.py test_proxy_core.py test_proxy_e2e.py # proxy: zincir, karar, uçtan uca
+  test_replay.py test_redteam.py                     # replay + adversarial batarya
+  test_inspector_static.py test_inspector_probes.py test_inspector_backends.py
+  test_inspector_diff.py test_inspector_cli.py test_inspector_suggest.py
+  test_inspector_sensors.py test_inspector_docker.py # birim + kapılı Docker
 docs/
   data-model.md
   schemas/*.schema.json

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import hashlib
 from typing import Any, Iterable
-from urllib.parse import urlparse
 
+from core.normalize import normalize_host
 from core.schemas import Capability
 
 # tool adı -> (kind, hedef argüman anahtarları). Proxy tarafındaki haritanın
@@ -37,9 +37,10 @@ TOOL_NAME_HINTS: dict[str, tuple[str, tuple[str, ...]]] = {
 
 
 def _host_from_url(url: str) -> str:
-    parsed = urlparse(url if "://" in url else f"//{url}")
-    host = parsed.netloc or parsed.path.split("/", 1)[0]
-    return host.lower()
+    """Host çıkarımı tek noktadan: core.normalize.normalize_host."""
+    if "://" not in url:
+        url = f"https://{url}"
+    return normalize_host(url)
 
 
 def _schema_defaults(schema: dict[str, Any] | None) -> dict[str, Any]:

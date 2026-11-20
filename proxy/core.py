@@ -5,6 +5,7 @@ Taşımadan bağımsızdır: stdio, HTTP veya test kancası aynı sınıfı kull
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 import time
@@ -76,6 +77,13 @@ def _extract_text(result: Any) -> str:
     )
 
 
+@functools.lru_cache(maxsize=32)
+def _compiled_redaction_patterns(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    """Redaksiyon desenlerini derleyip önbelleğe alır (sıcak yol: her araç
+    sonucunda tekrar tekrar re.compile edilmez — GEMINI.md §4.5)."""
+    return tuple(re.compile(pattern) for pattern in patterns)
+
+
 def _redact_text_items(message: dict[str, Any], patterns: list[str]) -> dict[str, Any]:
     """Sonuçtaki metin içeriklerine redaksiyon uygular; mesajı yerinde değiştirir."""
     result = message.get("result")
@@ -84,7 +92,7 @@ def _redact_text_items(message: dict[str, Any], patterns: list[str]) -> dict[str
     content = result.get("content")
     if not isinstance(content, list):
         return message
-    compiled = [re.compile(pattern) for pattern in patterns]
+    compiled = _compiled_redaction_patterns(tuple(patterns))
     for item in content:
         if isinstance(item, dict) and isinstance(item.get("text"), str):
             text = item["text"]
@@ -181,9 +189,11 @@ class ProxyCore:
 
         env_name = None
         if capability.kind == "env.read":
-            env_name = args.get("name") or args.get("variable")
+            # capabilities.py/static.py anahtar paritesi: name/variable/key.
+            env_name = args.get("name") or args.get("variable") or args.get("key")
 
-        path = args.get("path") or args.get("file")
+        # capabilities.py/static.py anahtar paritesi: path/file/filename.
+        path = args.get("path") or args.get("file") or args.get("filename")
 
         return PolicyContext(
             capability=capability.kind,

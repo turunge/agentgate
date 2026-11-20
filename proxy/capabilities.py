@@ -7,8 +7,8 @@ araç `ipc` olarak sınıflanır ve varsayılan politika onu reddeder.
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import urlparse
 
+from core.normalize import normalize_host
 from core.schemas import Capability
 
 # tool adı -> (kind, argümandan hedef çıkaran anahtar)
@@ -53,9 +53,14 @@ def _first(args: dict[str, Any], *keys: str) -> Any:
 
 
 def host_from_url(url: str) -> str:
-    parsed = urlparse(url if "://" in url else f"//{url}")
-    host = parsed.netloc or parsed.path.split("/", 1)[0]
-    return host.lower()
+    """URL'den host'u tek noktadan (core.normalize) çıkarır.
+
+    Şemasız URL'lerde urlparse netloc'u boş bıraktığı için şema eklenir;
+    normalize_host userinfo, yol, sorgu ve fragment'i temizler.
+    """
+    if "://" not in url:
+        url = f"https://{url}"
+    return normalize_host(url)
 
 
 def resolve_capability(tool: str, args: dict[str, Any]) -> Capability:
@@ -64,7 +69,17 @@ def resolve_capability(tool: str, args: dict[str, Any]) -> Capability:
 
     if mapped is not None:
         kind, key = mapped
-        raw = _first(args, key, "target", "path", "file", "url", "command", "name")
+        # Geri dönüş zinciri static.py TOOL_NAME_HINTS anahtar kümelerini
+        # kapsar: şema 'filename' veya 'key' taşıyorsa hedef yine çıkmalı.
+        raw = _first(
+            args,
+            key,
+            "target",
+            "path", "file", "filename",
+            "url", "uri", "endpoint",
+            "command", "cmd",
+            "name", "variable", "key",
+        )
         if kind in ("net.egress", "net.listen") and isinstance(raw, str):
             return Capability(kind=kind, target=host_from_url(raw))  # type: ignore[arg-type]
         if isinstance(raw, str) and raw:

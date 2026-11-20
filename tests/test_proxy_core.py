@@ -3,6 +3,7 @@ from pathlib import Path
 from core.policy import load_policy
 from proxy.core import APPROVAL_ERROR_CODE, DENY_ERROR_CODE, ProxyCore
 from proxy.events import EventStore
+from proxy.replay import replay
 
 POLICY = Path(__file__).resolve().parents[1] / "policies" / "demo-proxy.yaml"
 WS = "/ws"
@@ -119,3 +120,54 @@ def test_denied_call_never_reaches_the_server():
 
     # Pending'e eklenmemeli: yanıt eşleşmesi değişmemeli.
     assert core._pending == {}
+
+
+def test_filename_and_key_arguments_reach_policy_context():
+    """B2: 'filename'/'key' şema anahtarları capability VE bağlam katmanında
+    işlenir; rules path/env koşullarıyla eşleşebilir (replay dahil)."""
+    policy = load_policy(
+        {
+            "version": 1,
+            "name": "parite",
+            "defaults": {"decision": "deny", "approval_timeout": "deny", "on_error": "deny"},
+            "rules": [
+                {
+                    "id": "allow-ws-read",
+                    "when": {"all": [{"capability": "fs.read"}, {"path.within": "/ws"}]},
+                    "then": "allow",
+                    "reason": "Workspace okuma",
+                },
+                {
+                    "id": "allow-home-env",
+                    "when": {"all": [{"capability": "env.read"}, {"env.name.in": ["HOME"]}]},
+                    "then": "allow",
+                    "reason": "Yalnız HOME",
+                },
+            ],
+        }
+    )
+    core = ProxyCore(policy, EventStore())
+
+    # filename: capability hedefi de bağlamdaki path de doğru.
+    assert call(core, "read_file", {"filename": "/ws/a.txt"}) is None
+    assert core.store.events[0].capability.target == "/ws/a.txt"
+    assert call(core, "read_file", {"filename": "/etc/passwd"}) is not None
+
+    # key: env.read hedefi ve env_name bağlamı doğru.
+    assert call(core, "getenv", {"key": "HOME"}) is None
+    assert call(core, "getenv", {"key": "AWS_SECRET_ACCESS_KEY"}) is not None
+
+    # Replay aynı bağlamları kurar: karar değişikliği yok.
+    report = replay(core.store.events, policy)
+    assert not report.has_changes
+
+
+def test_redaction_patterns_are_cached():
+    """B6: redaksiyon desenleri sıcak yolda bir kez derlenir (lru_cache)."""
+    from proxy.core import _compiled_redaction_patterns
+
+    _compiled_redaction_patterns.cache_clear()
+    first = _compiled_redaction_patterns(("AKIA[0-9A-Z]{16}",))
+    second = _compiled_redaction_patterns(("AKIA[0-9A-Z]{16}",))
+    assert first is second
+    assert _compiled_redaction_patterns.cache_info().hits >= 1

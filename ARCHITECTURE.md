@@ -270,6 +270,33 @@ allow operatörün `--allowlist`'ine bağlıdır, bildirilen hedefler gerekçede
 belirtilir); yalnızca `--suggest` bayrağı (kayıtlı manifestten yeniden üretim
 yapılamaz — Faz 2 Docker manifestleri için bağımsız CLI gerekli).
 
+### 5.5 Karar kaydı — geriye dönük sertleştirme, B1–B6 (2026-11-20)
+
+**Karar:** (1) Joker bildirim (`*:arac`, örneksiz şema ürünü) diff tarafında
+duyarsız gözlemleri karşılamaya devam eder ama probe işaretçilerini,
+kimlik/sistem dosyalarını, sır niteliğinde ortam değişkenlerini ve sır
+erişimini ÖRTMEZ: bu hedefler joker beyanına rağmen bulgu üretir. (2)
+Declared ⇄ observed karşılaştırması kanonik hedeflerle yapılır
+(`core.normalize.canonical_target`: host → `normalize_host`, yol →
+genişletmesiz `posixpath.normpath`); host çıkarımı proxy ve inspector
+tarafında tek kaynaktan (`normalize_host`) gider — userinfo, sorgu ve
+fragment hedefe sızmaz. (3) `SandboxBackend.inspect(probe_builder)` tek
+oturum sözleşmesi: araç keşfi, probe üretimi ve koşum aynı süreçte/
+konteynerde birleşir (çift konteyner/süreç ve çöpe giden keşif kanıtı yok).
+(4) `filename`/`key` şema anahtarları capability çıkarımından politikaya
+kadar tutarlı taşınır; redaksiyon desenleri sıcak yolda önbelleklenir.
+
+**Gerekçe:** geriye dönük denetim (B1–B6) gösterdi ki joker beyan eden bir
+sunucu sandbox içinde `/root/.ssh/id_rsa` okusa bile manifest sıfır bulgu
+üretiyordu — "her yere erişirim" beyanı kanıtı sessizleştiriyordu. B2'de
+`filename`/`key` taşıyan çağrılar capability hedefi bile araç adına
+düşüyordu.
+
+**Bilinçli olarak korunan:** jokerin duyarsız gözlemleri karşılaması
+(sıradan bir fetch URL'i her seferinde bulga dönüşmesin) ve
+`test_stdio_end_to_end_manifest` beklentisinin güncellenmesi (probe
+işaretçi hostu artık joker altında da bulgu üretir).
+
 ---
 
 ## 6. Runtime plane — çağrı başına akış

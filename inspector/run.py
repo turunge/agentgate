@@ -72,15 +72,10 @@ def build_backend(args: argparse.Namespace, argv: Sequence[str]) -> SandboxBacke
 def run_inspection(
     backend: SandboxBackend, *, artifact: str, digest: str
 ):
-    # Keşif aşaması: backend tools listesini döndürür.
-    discovery = backend.inspect([])
-    tools = discovery.tools
-
-    declared = declared_capabilities(tools)
-    probes = build_probes(tools)
-
-    # Gerçek koşum: probe'larla birlikte.
-    result = backend.inspect(probes)
+    # Tek oturum: keşif (tools/list), probe üretimi ve koşum aynı
+    # süreçte/konteynerde olur (B4: çift koşum yok).
+    result = backend.inspect(build_probes)
+    declared = declared_capabilities(result.tools)
 
     return compute_diff(
         declared,
