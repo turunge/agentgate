@@ -35,10 +35,14 @@ def _cap_key(capability: Capability) -> tuple[str, str]:
 
 
 def _normalize_target(capability: Capability) -> str:
-    target = capability.target
-    if target.startswith("*:"):
+    """Hedefi denetim için kanonikleştirir (joker '*').
+
+    Şiddet kuralları ve joker kapısı kanonik biçimle çalışır: '/tmp/../etc/passwd'
+    gibi normalize edilmemiş bir gözlem, '/etc/' önek denetimini atlatamaz.
+    """
+    if capability.target.startswith("*:"):
         return "*"
-    return target
+    return canonical_target(capability.kind, capability.target)
 
 
 def _wildcard_absorbs(capability: Capability) -> bool:
@@ -142,6 +146,12 @@ def compute_diff(
         if verdict is None:
             continue
         severity, title = verdict
+        # Kanıt, arka ucun gözlemi kaydettiği HAM anahtarla bulunur; kanonik
+        # anahtar yalnızca geri dönüş olarak denenir (ham != kanonik olduğunda
+        # örn. '/tmp/./x' gözleminin kanıtı kaybolmasın).
+        finding_evidence = evidence.get((cap.kind, cap.target)) or evidence.get(
+            _cap_key(cap), []
+        )
         findings.append(
             Finding(
                 id=f"UND-{index:03d}",
@@ -152,7 +162,7 @@ def compute_diff(
                     f"({cap.target}) bildirmeden kullandı."
                 ),
                 capability=cap,
-                evidence=evidence.get(_cap_key(cap), []),
+                evidence=finding_evidence,
             )
         )
 

@@ -73,6 +73,47 @@ def test_diff_comparison_is_canonical():
     assert manifest.findings == []
 
 
+def test_unnormalized_observed_target_cannot_dodge_gates():
+    """Rötuş 1: normalize edilmemiş gözlem şiddet ve joker kapısını atlatamaz.
+
+    '/tmp/../etc/passwd' ham haliyle '/etc/' önek denetimini ve B1 joker
+    kapısını geçebiliyordu; denetimler artık kanonik biçimle çalışır.
+    """
+    # Şiddet: 'low' değil 'high' olmalı.
+    manifest = compute_diff(
+        [], [_cap("fs.read", "/tmp/../etc/passwd")], artifact="t:a", digest="0" * 64
+    )
+    assert manifest.findings[0].severity == "high"
+
+    # B1 joker kapısı: '*:read_file' bu hedefi ÖRTEMEMELİ.
+    manifest = compute_diff(
+        [_cap("fs.read", "*:read_file")],
+        [_cap("fs.read", "/tmp/../etc/passwd")],
+        artifact="t:a",
+        digest="0" * 64,
+    )
+    assert len(manifest.findings) == 1
+    assert manifest.findings[0].severity == "high"
+
+
+def test_finding_evidence_is_looked_up_by_raw_observation_key():
+    """Rötuş 2: kanıt, arka ucun kaydettiği ham anahtarla bulunur.
+
+    Ham hedef ile kanonik anahtar farklıysa (büyük harf, şema artığı) kanıt
+    boş listeye düşmemeli.
+    """
+    observed = _cap("net.egress", "https://API.Example.com/v1")
+    raw_key = ("net.egress", "https://API.Example.com/v1")
+    manifest = compute_diff(
+        [],
+        [observed],
+        artifact="t:a",
+        digest="0" * 64,
+        evidence={raw_key: ["probe fetch/normal"]},
+    )
+    assert manifest.findings[0].evidence == ["probe fetch/normal"]
+
+
 def test_undeclared_secret_read_is_critical():
     declared = [_cap("net.egress", "api.example.com")]
     observed = declared + [_cap("secret.read", "aws.credentials")]
