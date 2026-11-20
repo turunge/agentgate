@@ -179,5 +179,5 @@ def test_stdio_end_to_end_manifest(tmp_path):
     out = tmp_path / "manifest.json"
     out.write_text(manifest.model_dump_json(), encoding="utf-8")
     payload = json.loads(out.read_text())
-    assert payload["probe_suite"] == "schema-probe@1"
+    assert payload["probe_suite"] == "schema-probe@2"
     assert payload["inspector_version"] == "0.1.0"
