@@ -26,11 +26,13 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 261 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 276 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
 | Faz 3: interaktif insan onayı akışı — `approve` → `cli` kanalı, `approval` olayı, replay determinizmi | ✅ |
+| V3 son teslimatı: `ui/timeline.py` — Session Timeline (statik HTML, zincir rozeti, onay/taint görünümü) | ✅ |
+| V4 ölçüm yarısı: 10 MCP sunucusu benchmark korpusu + p50/p95 gecikme tablosu | ⬜ |
 | eBPF sensör (stretch — §5.4) | ⬜ |
-| UI | ⬜ |
+| Attack graph / Policy Studio (V5 UI ürünü) | ⬜ |
 
 ## Çalıştırma
 
@@ -77,6 +79,8 @@ docs/
   data-model.md
   schemas/*.schema.json
 policies/*.yaml
+ui/
+  timeline.py     # oturum → statik timeline HTML (python -m ui.timeline)
 ```
 
 ## Proxy'yi çalıştırma
@@ -210,16 +214,33 @@ manifestten türetilmez, elle eklenir).
 Kaydedilmiş kararlarla yeni politikanın kararlarını karşılaştırır; fark varsa
 çıkış kodu 1 döner (CI'da kullanılabilir), zincir bozuksa 2.
 
+## Timeline
+
+```bash
+# Kaydedilmiş oturumu kendi-kendine-yeten HTML'e çevir (offline, harici kaynak yok)
+.venv/bin/python -m ui.timeline events/session.jsonl --title "Oturum incelemesi"
+# çıktı: events/session.jsonl.timeline.html — tarayıcıda aç
+```
+
+Görünüm: oturum kimliği + hash-chain bütünlük rozeti + istatistik kartları
+(çağrı/izin/ret/onay/taint); olay tablosunda karar rozetleri (izin yeşil,
+ret kırmızı, onay istendi amber), onay olaylarının insan kararı (`user` /
+`timeout` / `channel-error` → outcome) ve taint satırları; satıra
+tıklanınca nedensellik zinciri (`tool_call → policy_decision → approval →
+tool_result → context_inject`) vurgulanır. Bozuk zincir yüklenmez (çıkış
+2, replay ile aynı sözleşme). Güvenilmeyen dizgiler iki katmanda
+kaçışlanır (gömülü JSON'da unicode kaçışları + DOM textContent) — XSS
+yüzeyi yok.
+
 ## Sıradaki adım
 
-V5: timeline UI (oturum, kararlar, onaylar ve zincir görünümü), attack
-graph ve policy studio. Faz 3'te interaktif insan onayı akışı çalışıyor:
-`approve` kararı `/dev/tty` üzerindeki insana bağlanır, karar `approval`
-olayı olarak zincire yazılır, zaman aşımı `defaults.approval_timeout`
-ile fail-closed çözümlenir ve replay kayıtlı onayla deterministik kalır.
-Örnek politikalardaki (`readonly-research`, `coding-agent`) lethal-trifecta
-kuralları `cli` kanalına bağlı. eBPF sensör stretch'te kalır (§5.4:
-ayrıcalık ister, macOS Docker Desktop'ta pratik değil).
+**V4'ün kalan yarısı — Ölçüm:** 10 MCP sunucusu benchmark korpusu,
+prompt-injection korpusunda saldırı başarı oranı (ASR) önce/sonra ve
+çağrı başına ek yük p50/p95 tablosu (§13 metrikleri). V3 bu PR ile
+tamamlandı: taint katmanı, lethal-trifecta, interaktif insan onayı
+(`approve` → `cli` kanalı, `approval` olayı, zaman aşımı fail-closed) ve
+timeline UI. Ardından V5 cila: attack graph, policy studio, README +
+blog + demo videosu. eBPF sensör stretch'te kalır (§5.4).
 
 ## Etik
 
