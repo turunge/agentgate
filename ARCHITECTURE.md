@@ -600,6 +600,49 @@ Değerlendirme deterministik: yetkilendirme sırası `deny` > `approve` > `allow
 
 V1'de yalnızca timeline gerekli; graf ikinci ay.
 
+### 10.1 Karar kaydı — Session Timeline statik HTML üreticisi (2026-11-22)
+
+**Karar:** `ui/timeline.py` kaydedilmiş oturumu kendi-kendine-yeten statik
+HTML'e çevirir (`python -m ui.timeline <events.jsonl> [--out] [--title]`):
+zincir `load_events` ile doğrulanır (bozuksa çıkış 2 — replay ile aynı
+sözleşme, HTML üretilmez), `build_timeline_model` saf veriyle satırları,
+`parent_id → parent_seq` zincir eşlemesini, karar/taint/onay
+istatistiklerini ve onay görünümlerini üretir; render gömülü JSON +
+vanilla JS ile istemcide çalışır (tür filtresi, satıra tıklayınca
+nedensellik zinciri vurgusu). Harici kaynak yok — güvenlik aracı offline
+çalışır. Katman: `ui/` salt görüntüleyicidir (`ui → core` +
+`proxy.events`); iş mantığı içermez.
+
+**Gerekçe:** timeline V3'ün son teslimatıdır (§12) ve demo'un merkezidir;
+sıfır yeni bağımlılıkla (pydantic/pyyaml/jsonschema disiplini) tek
+dosyalık offline çıktı üretir. Güvenilmeyen dizgiler (araç adı, hedef,
+gerekçe) iki katmanda kaçışlanır: gömülü JSON'da `<`, `>` ve `&` unicode
+kaçış gösterimine çevrilir (`</script>` blok kırılımı kapalı) ve DOM
+yalnızca `textContent` ile kurulur (innerHTML yok) — XSS yüzeyi yok.
+Model üreticisi render'dan ayrıktır: ileride tam UI ürünü (V5) aynı model
+sözleşmesini tüketebilir.
+
+**Reddedilen alternatifler:** React+TS SPA (§3'teki `agentgate-ui`
+öngörüsü — node/npm toolchain, derleme hattı ve yeni üçüncü parti
+bağımlılıklar ister; tek kullanıcılı yerel araç için 5a'da ağır; V5'in
+tam UI ürününde bu sözleşme üzerine kurulabilir); FastAPI canlı oturum
+sunucusu (§3 `agentgate-api` — timeline oturum sonrası incelemedir,
+daemon + port + kimlik yüzeyi gerekmez). Attack graph ve Policy Studio
+sonraki dilimler.
+
+**Denetim düzeltmeleri (bağımsız denetim, 2026-11-22):** XSS iki katman
+kaçışlaması zehirli oturumla deneysel olarak doğrulandı (ham `<` hiçbir
+zaman HTML ayrıştırma anında yok; DOM salt textContent). Düzeltmeler:
+(1) onay görünümünde payload'ın `seq`/`parent_seq`/`tool` anahtarları
+yetkili alanları gölgeleyemez (payload süzülerek açılır); (2) şablon
+yuvaları tek geçişte ikame edilir — güvenilmeyen session_id başka bir
+yuvanın içeriğini çarpıştıramaz; (3) gömülü JSON yalnızca satırları
+taşır (başlık/istatistik sunucu tarafında işlenmiş; ölü veri yok);
+(4) `chain_ok` sıralı akış üzerinden hesaplanır; (5) yazma hatası
+(olmayan dizin) anlaşılır iletiyle çıkış 2 verir. Bilinen sınır (önceki
+fazlardan taşan): hash zinciri imza içermez — bütünlük sağlar, özgünlük
+sağlamaz; ui bu yüzden tüm dizgileri güvenilmeyen muameleye tabi tutar.
+
 ---
 
 ## 11. Depo yapısı
