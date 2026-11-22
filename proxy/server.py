@@ -16,6 +16,7 @@ import threading
 from typing import Any, Sequence, TextIO
 
 from core.policy import load_policy
+from proxy.approvals import open_cli_approval_handler
 from proxy.core import ProxyCore
 from proxy.events import EventStore
 
@@ -112,17 +113,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--workspace", default=None)
     parser.add_argument("--events", default=None, help="JSONL olay dosyası")
     parser.add_argument("--allowlist", default="", help="virgülle ayrılmış kabuk allowlist'i")
+    parser.add_argument(
+        "--approval-timeout-seconds",
+        type=float,
+        default=60.0,
+        help="İnsan onayı için bekleme süresi (sonunda defaults.approval_timeout uygulanır)",
+    )
     args = parser.parse_args(ours)
+
+    if args.approval_timeout_seconds <= 0:
+        parser.error("--approval-timeout-seconds pozitif olmalı")
 
     if not server_command:
         parser.error("MCP sunucu komutu gerekli: ... -- python server.py")
 
     policy = load_policy(args.policy, workspace=args.workspace)
     store = EventStore(args.events)
+    # Onay kanalı: /dev/tty açılabiliyorsa insan onayı etkindir; açılamazsa
+    # (CI, borulu çalıştırma) approve çağrıları -32002 ile reddedilir.
+    approval_handler = open_cli_approval_handler()
+    if approval_handler is None:
+        print(
+            "proxy: uyarı: onay kanalı yok (/dev/tty açılamadı);"
+            " approve gerektiren çağrılar -32002 ile reddedilir",
+            file=sys.stderr,
+        )
     core = ProxyCore(
         policy,
         store,
         shell_allowlist=tuple(cmd.strip() for cmd in args.allowlist.split(",") if cmd.strip()),
+        approval_handler=approval_handler,
+        approval_timeout_seconds=args.approval_timeout_seconds,
     )
 
     return run_proxy(server_command, core, sys.stdin, sys.stdout)

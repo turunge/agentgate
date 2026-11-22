@@ -224,3 +224,63 @@ def test_constrain_rule_requires_action():
                 ],
             }
         )
+
+
+# --------------------------------------------------------------------------- #
+# Faz 3: kazanan kuralın onay kanalı Decision'a taşınır
+# --------------------------------------------------------------------------- #
+
+
+def test_evaluate_carries_approval_channel_from_winning_approve_rule():
+    policy = load_policy(
+        {
+            "version": 1,
+            "rules": [
+                {
+                    "id": "onay-kapisi",
+                    "when": {"capability": "net.egress"},
+                    "then": "approve",
+                    "reason": "dış ağ onay ister",
+                    "action": {"approval_channel": "cli"},
+                }
+            ],
+        }
+    )
+    decision = evaluate(policy, ctx(capability="net.egress"))
+    assert decision.decision == "approve"
+    assert decision.approval_channel == "cli"
+
+
+def test_evaluate_without_action_leaves_channel_none():
+    policy = load_policy(
+        {
+            "version": 1,
+            "rules": [
+                {"id": "onay-kapisi", "when": {"capability": "net.egress"}, "then": "approve", "reason": "onay gerekli"}
+            ],
+        }
+    )
+    decision = evaluate(policy, ctx(capability="net.egress"))
+    assert decision.decision == "approve"
+    assert decision.approval_channel is None
+
+
+def test_evaluate_deny_decision_has_no_channel():
+    """deny kazanan kuralda kanal anlamsızdır: alan None kalır."""
+    policy = load_policy(
+        {
+            "version": 1,
+            "rules": [
+                {
+                    "id": "red-kapisi",
+                    "when": {"capability": "net.egress"},
+                    "then": "deny",
+                    "reason": "kapalı",
+                    "action": {"approval_channel": "cli"},
+                }
+            ],
+        }
+    )
+    decision = evaluate(policy, ctx(capability="net.egress"))
+    assert decision.decision == "deny"
+    assert decision.approval_channel is None

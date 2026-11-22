@@ -78,7 +78,7 @@ Tek bir olay tipi ailesi:
 | `tool_call` | `tool`, `args`, `capability`, `provenance`, `risk` |
 | `tool_result` | `tool`, `payload.output_sha256`, süre |
 | `context_inject` | `payload` içinde `ContextSegment` |
-| `approval` | `payload.approved` (bool), `payload.channel`, `payload.by` |
+| `approval` | `payload.approved` (bool), `payload.channel`, `payload.by`, `payload.outcome` |
 | `policy_decision` | `decision`, `rule_id`, `reason`, `risk` |
 | `finding` | inspector veya runtime bulgusu |
 

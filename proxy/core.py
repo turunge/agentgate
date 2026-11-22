@@ -15,7 +15,12 @@ from typing import Any
 
 from core.normalize import command_in_allowlist, normalize_command
 from core.policy import Decision, Policy, PolicyContext, decide
-from core.schemas import Capability
+from core.schemas import Capability, Event
+from proxy.approvals import (
+    ApprovalHandler,
+    ApprovalRequest,
+    ApprovalResolution,
+)
 from proxy.capabilities import estimate_risk, resolve_capability
 from proxy.events import EventStore, canonical_json, new_ulid
 
@@ -24,6 +29,26 @@ APPROVAL_ERROR_CODE = -32002
 TAINT_WINDOW_SECONDS = 60.0
 
 EXEC_ALLOWLIST_FLOOR_RULE = "hard:exec-allowlist"
+
+# Onay kapısının sentetik kural kimlikleri (Faz 3): policy_decision'daki
+# approve kuralının ardından insan/kanal tarafının verdiği nihai kararı
+# işaretler. Reddi yanıtlarında -32001 ile döner.
+APPROVAL_REFUSED_RULE = "approval:refused"
+APPROVAL_TIMEOUT_RULE = "approval:timeout"
+APPROVAL_CHANNEL_ERROR_RULE = "approval:channel-error"
+
+# Geçerli onay çözümleme kaynakları: olay şemasındaki by enum'u ile hizalı.
+_APPROVAL_BYS = frozenset({"user", "timeout", "channel-error"})
+
+
+def _raw_command(args: dict[str, Any]) -> str | None:
+    """Argümanlardan ham komut dizgisini çıkarır (onay prompt'u için).
+
+    Eşlenmemiş araçlarda capability hedefi yalnızca ilk sözcüğü taşır;
+    insan tam komut zincirini görmelidir (kör onay kapanışı).
+    """
+    command = args.get("command") or args.get("cmd")
+    return str(command) if command else None
 
 
 def enforce_exec_allowlist_floor(
@@ -109,10 +134,14 @@ class ProxyCore:
         store: EventStore,
         *,
         shell_allowlist: tuple[str, ...] = (),
+        approval_handler: ApprovalHandler | None = None,
+        approval_timeout_seconds: float = 60.0,
     ) -> None:
         self.policy = policy
         self.store = store
         self.shell_allowlist = {normalize_command(cmd) for cmd in shell_allowlist if cmd.strip()}
+        self.approval_handler = approval_handler
+        self.approval_timeout_seconds = approval_timeout_seconds
         self.tainted: set[str] = set()
         self._pending: dict[Any, _PendingCall] = {}
         self._calls: dict[str, deque[float]] = defaultdict(deque)
@@ -161,18 +190,148 @@ class ProxyCore:
             }
         )
 
+        if decision.decision == "approve" and self.approval_handler is not None:
+            # Faz 3: onay kapısı. Kanal yoksa (handler None) approve, aşağıdaki
+            # genel dala düşer: -32002, onay olayı yazılmaz (eski davranış).
+            gate = self._approval_gate(
+                call_event, message.get("id"), tool, capability, decision, risk, args
+            )
+            if gate is not None:
+                return gate
+            self._register_pending(message, call_event, tool, capability, decision)
+            return None
+
         if decision.decision == "allow":
-            request_id = message.get("id")
-            if request_id is not None:
-                self._pending[request_id] = _PendingCall(
-                    event_id=call_event.id,
-                    tool=tool,
-                    capability=capability,
-                    constraints=decision.constraints,
-                )
+            self._register_pending(message, call_event, tool, capability, decision)
             return None
 
         return self._blocked_reply(message.get("id"), decision.decision, decision.rule_id, decision.reason)
+
+    def _register_pending(
+        self,
+        message: dict[str, Any],
+        call_event: Event,
+        tool: str,
+        capability: Capability,
+        decision: Decision,
+    ) -> None:
+        """Onaylı/izinli çağrı için yanıt takibini kurar: kısıtlar
+        (redaksiyon), tool_result ve taint pending üzerinden yürür — bir
+        onay tüm oturuma güven vermez, sonuç yine kirletir."""
+        request_id = message.get("id")
+        if request_id is not None:
+            self._pending[request_id] = _PendingCall(
+                event_id=call_event.id,
+                tool=tool,
+                capability=capability,
+                constraints=decision.constraints,
+            )
+
+    def _approval_gate(
+        self,
+        call_event: Event,
+        request_id: Any,
+        tool: str,
+        capability: Capability,
+        decision: Decision,
+        risk: int,
+        args: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Onay kanalını çözer; reddedildiyse istemci yanıtı, geçtiyse None.
+
+        Kanal sözleşmesi dar tutulmaz: resolve beklenmedik istisna
+        yükseltirse veya sözleşme dışı `by` döndürürse çözümleme kanal
+        hatasına iner — taşıma ayakta kalır, karar fail-closed deny'dir ve
+        onay olayı yine yazılır.
+        """
+        handler = self.approval_handler
+        assert handler is not None  # çağıran None'u zaten ayırt etti
+        request = ApprovalRequest(
+            tool=tool,
+            capability=capability,
+            rule_id=decision.rule_id,
+            reason=decision.reason,
+            risk=risk,
+            channel=decision.approval_channel or "cli",
+            command=_raw_command(args),
+        )
+        if request.channel != handler.channel:
+            # İstenen kanal yapılandırılmamış (ör. 'ui' Faz 5'te): çağrı
+            # hiçbir kanala düşmeden fail-closed reddedilir.
+            resolution = ApprovalResolution(
+                approved=False, by="channel-error", channel=request.channel
+            )
+        else:
+            try:
+                resolution = handler.resolve(
+                    request, timeout_seconds=self.approval_timeout_seconds
+                )
+            except Exception:  # noqa: BLE001 - kanal hatası: fail-closed, taşıma ayakta
+                resolution = ApprovalResolution(
+                    approved=False, by="channel-error", channel=request.channel
+                )
+        if resolution.by not in _APPROVAL_BYS:
+            # Sözleşme dışı çözümleme kaynağı: olay şemasındaki by enum'una
+            # iner; approved değeri de güvenilmez sayılır.
+            resolution = ApprovalResolution(
+                approved=False, by="channel-error", channel=resolution.channel
+            )
+
+        outcome, rule_id, reason = self._apply_resolution(
+            call_event, tool, risk, resolution
+        )
+        if outcome == "allow":
+            return None
+        return self._blocked_reply(request_id, "deny", rule_id, reason)
+
+    def _apply_resolution(
+        self,
+        call_event: Event,
+        tool: str,
+        risk: int,
+        resolution: ApprovalResolution,
+    ) -> tuple[str, str, str]:
+        """Çözümlemeyi politika değerlerine bağlar; (karar, rule_id, reason)
+        döner ve `approval` olayını zincire yazar.
+
+        B1 değişmezi: kanal hatası approval_timeout değerinden bağımsız
+        olarak HER ZAMAN deny çevirir; yalnızca gerçek zaman aşımı
+        politikanın defaults.approval_timeout değerine saygı duyar.
+        approval_timeout 'approve' ise (döngüsel değer) fail-closed deny'ye
+        kıstıklanır. Olayın actor'ü: insan kararıysa 'user', sistem
+        kararıysa (zaman aşımı / kanal hatası) 'system'.
+        """
+        outcome = "deny"
+        if resolution.approved:
+            outcome = "allow"
+        elif (
+            resolution.by == "timeout"
+            and self.policy.defaults.approval_timeout == "allow"
+        ):
+            outcome = "allow"
+
+        rule_id, reason = {
+            "user": (APPROVAL_REFUSED_RULE, "İnsan onayı reddetti"),
+            "timeout": (APPROVAL_TIMEOUT_RULE, "Onay zaman aşımı"),
+            "channel-error": (APPROVAL_CHANNEL_ERROR_RULE, "Onay kanalı kullanılamıyor"),
+        }[resolution.by]
+
+        self.store.append(
+            {
+                "actor": "user" if resolution.by == "user" else "system",
+                "type": "approval",
+                "parent_id": call_event.id,
+                "tool": tool,
+                "risk": risk,
+                "payload": {
+                    "approved": resolution.approved,
+                    "by": resolution.by,
+                    "channel": resolution.channel,
+                    "outcome": outcome,
+                },
+            }
+        )
+        return outcome, rule_id, reason
 
     def _context(self, tool: str, args: dict[str, Any], capability: Capability) -> PolicyContext:
         now = time.monotonic()

@@ -5,6 +5,13 @@ kanıtla cevaplamak. Bağlam (taint, rate, capability) olaylardan yeniden
 kurulur; kararlar politika motorundan sonra çalışma zamanındaki zemin
 kurallarıyla (exec allowlist zemini) birlikte yeniden üretilir.
 
+Onay kapısı (Faz 3): replay insanı yeniden sormaz — kayıtlı `approval`
+olayının payload.outcome'unu uygular. approve kararları iki tarafta da
+(eski ve yeni politika) aynı kayıtlı onayla çözülür; kayıt yoksa approve
+olarak kalır. Böylece "aynı oturum + aynı politika = sıfır fark"
+değişmezi korunur; politikanın deny/allow'a dönüşmesi gerçek fark olarak
+raporlanır.
+
 Bilinen sınır: saklanan argümanlar redakte edilmiştir ve kabuk allowlist'i
 çalışma anındaki yapılandırmadır; replay'e `--allowlist` ile aynısı verilmelidir.
 """
@@ -15,7 +22,7 @@ import argparse
 import json
 import sys
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 from core.normalize import command_in_allowlist, normalize_command
 from core.policy import Policy, PolicyContext, decide, load_policy
@@ -71,6 +78,29 @@ def _original_decisions(events: Iterable[Event]) -> dict[str, Event]:
         if event.type == "policy_decision" and event.parent_id:
             decisions.setdefault(event.parent_id, event)
     return decisions
+
+
+def _approval_records(events: Iterable[Event]) -> dict[str, dict[str, Any]]:
+    """tool_call id -> o çağrının kayıtlı ilk approval olayının payload'ı."""
+    records: dict[str, dict[str, Any]] = {}
+    for event in events:
+        if event.type == "approval" and event.parent_id:
+            records.setdefault(event.parent_id, event.payload or {})
+    return records
+
+
+def _resolve_decision(decision: str, approval: dict[str, Any] | None) -> str:
+    """Onay kapısını replay'e özgü biçimde çözer (iki taraf için de).
+
+    approve + kayıtlı onay olayı → payload.outcome (geçersiz değerde
+    fail-closed deny). approve + kayıt yok → approve kalır: Faz 3 öncesi
+    oturumlar ve yeni approve kararları aynı kıyasla eşleşir, "aynı
+    politika = sıfır fark" değişmezi korunur.
+    """
+    if decision != "approve" or approval is None:
+        return decision
+    outcome = approval.get("outcome")
+    return outcome if outcome in ("allow", "deny") else "deny"
 
 
 def _contexts(
@@ -132,6 +162,7 @@ def replay(
         normalize_command(cmd) for cmd in shell_allowlist if cmd.strip()
     )
     originals = _original_decisions(events)
+    approvals = _approval_records(events)
 
     total = 0
     diffs: list[ReplayDiff] = []
@@ -142,11 +173,19 @@ def replay(
         # aksi halde 'aynı olay -> aynı karar' değişmezi kırılırdı.
         if event.capability is not None:
             new = enforce_exec_allowlist_floor(new, event.capability, context)
+        recorded = approvals.get(event.id)
+        # Eski ve yeni kararlar aynı kayıtlı onayla çözülür: replay insanı
+        # yeniden sormaz; aynı politika altında fark çıkmaz.
+        new_decision = _resolve_decision(new.decision, recorded)
         original = originals.get(event.id)
-        old_decision = original.decision if original and original.decision else "unknown"
+        old_decision = (
+            _resolve_decision(original.decision, recorded)
+            if original and original.decision
+            else "unknown"
+        )
         old_rule = original.rule_id if original and original.rule_id else "unknown"
 
-        if old_decision != new.decision:
+        if old_decision != new_decision:
             diffs.append(
                 ReplayDiff(
                     event_id=event.id,
@@ -154,7 +193,7 @@ def replay(
                     tool=event.tool or "",
                     old_decision=old_decision,
                     old_rule=old_rule,
-                    new_decision=new.decision,
+                    new_decision=new_decision,
                     new_rule=new.rule_id,
                 )
             )

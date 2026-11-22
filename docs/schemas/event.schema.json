@@ -100,6 +100,38 @@
     {
       "if": { "properties": { "type": { "const": "policy_decision" } } },
       "then": { "required": ["decision", "rule_id", "risk"] }
+    },
+    {
+      "if": { "properties": { "type": { "const": "approval" } } },
+      "then": {
+        "required": ["payload"],
+        "properties": {
+          "payload": {
+            "type": "object",
+            "required": ["approved"],
+            "properties": {
+              "approved": {
+                "type": "boolean",
+                "description": "İnsan onayladı mı (kanal yanıtı; timeout/hatada false)."
+              },
+              "by": {
+                "type": "string",
+                "enum": ["user", "timeout", "channel-error"],
+                "description": "Kararı veren: insan, zaman aşımı veya kanal hatası."
+              },
+              "channel": {
+                "type": "string",
+                "description": "Onay kanalı: cli | ui | webhook."
+              },
+              "outcome": {
+                "type": "string",
+                "enum": ["allow", "deny"],
+                "description": "Onay çözümlemesinden sonra uygulanan nihai karar."
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "examples": [
@@ -127,6 +159,23 @@
       "rule_id": null,
       "reason": null,
       "risk": 88
+    },
+    {
+      "id": "01J8Z4Q2M9X7K3V5N1P8R6T4W3",
+      "seq": 9,
+      "ts": "2026-11-13T10:42:13Z",
+      "session_id": "sess_01J8Z4",
+      "parent_id": "01J8Z4Q2M9X7K3V5N1P8R6T4W1",
+      "actor": "user",
+      "type": "approval",
+      "tool": "http.post",
+      "risk": 88,
+      "payload": {
+        "approved": true,
+        "by": "user",
+        "channel": "cli",
+        "outcome": "allow"
+      }
     }
   ]
 }

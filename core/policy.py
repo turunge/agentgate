@@ -80,6 +80,9 @@ class Decision:
     rule_id: str
     reason: str = ""
     constraints: tuple[dict[str, Any], ...] = field(default=())
+    # Kazanan kuralın bildirdiği onay kanalı ('ui' | 'cli' | 'webhook');
+    # yalnızca approve kararlarında anlamlıdır, proxy onay kapısına taşır.
+    approval_channel: str | None = None
 
 
 # --------------------------------------------------------------------------- #
@@ -290,6 +293,15 @@ def matches_condition(condition: Mapping[str, Any], ctx: PolicyContext) -> bool:
     return True
 
 
+def _approval_channel_of(rule: Rule) -> str | None:
+    """Kazanan kuralın bildirdiği onay kanalı; action yoksa None.
+
+    Yalnızca approve kazanan kurallarda taşınır: deny/allow kararlarında
+    kanal anlamsızdır (Decision.approval_channel None kalır).
+    """
+    return rule.action.approval_channel if rule.action is not None else None
+
+
 def evaluate(policy: Policy, ctx: PolicyContext) -> Decision:
     """Politikayı uygular. Saf fonksiyon: yan etki yok, I/O yok."""
     matched = [rule for rule in policy.rules if matches_condition(rule.when, ctx)]
@@ -317,6 +329,7 @@ def evaluate(policy: Policy, ctx: PolicyContext) -> Decision:
                 rule_id=winner.id,
                 reason=winner.reason,
                 constraints=constraints if outcome != "deny" else (),
+                approval_channel=_approval_channel_of(winner) if outcome == "approve" else None,
             )
 
     # authorizations yalnızca allow/deny/approve içerir; buraya ulaşılamaz.

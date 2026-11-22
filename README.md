@@ -26,8 +26,9 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 213 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 261 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
+| Faz 3: interaktif insan onayı akışı — `approve` → `cli` kanalı, `approval` olayı, replay determinizmi | ✅ |
 | eBPF sensör (stretch — §5.4) | ⬜ |
 | UI | ⬜ |
 
@@ -86,8 +87,27 @@ policies/*.yaml
   --workspace /ws \
   --events events/session.jsonl \
   --allowlist git,ls \
+  --approval-timeout-seconds 60 \
   -- python path/to/mcp_server.py
 ```
+
+**İnsan onayı akışı (Faz 3):** politika `approve` kararı verdiğinde proxy
+insana sorar (`/dev/tty` üzerinden y/N; kanal yoksa — CI, borulu
+çalıştırma — çağrı `-32002` ile reddedilir). Prompt araç, hedef ve
+`proc.exec` çağrılarında TAM komut zincirini gösterir; istemci kontrollü
+alanlar tek satıra indirilir (sahte prompt satırı enjeksiyonu kapalı).
+İnsan yanıtı `approval` olayı olarak hash-chain'e yazılır
+(`payload.approved/by/channel/outcome`); onaylanan çağrı iletilir ve
+sonucu oturumu yine kirletir (bir onay tüm oturuma güven vermez). Zaman
+aşımında `defaults.approval_timeout` (varsayılan deny) uygulanır —
+`approve` değeri döngüseldir ve deny'ye kıstıklanır; kanal hatası her
+koşulda deny'dir (fail-closed: `approval_timeout: allow` keskin kenarı
+yalnızca gerçek zaman aşımında geçerlidir — belgelenmiş bilinçli politika
+seçimidir). Kurallar `action.approval_channel` ile kanal isteyebilir;
+yalnızca `cli` uyguludur (`ui` Faz 5'te, istenmeyen kanal fail-closed
+reddedilir). Replay insanı yeniden sormaz: kayıtlı `approval` olayının
+`outcome`'u iki tarafta da uygulanır — "aynı oturum + aynı politika =
+sıfır fark".
 
 ## Inspector
 
@@ -192,14 +212,14 @@ Kaydedilmiş kararlarla yeni politikanın kararlarını karşılaştırır; fark
 
 ## Sıradaki adım
 
-V3'ün kalan parçası: interaktif insan onayı akışı (`approve` kararının
-`approval` olayına bağlanması, zaman aşımı = deny) ve lethal-trifecta
-kurallarının örnek politikalara bağlanması; ardından V5 timeline UI.
-Faz 2b'de yazma içerik kanıtı (write/writev, silinmiş dosyalar dahil),
-exec çıktısı/argv kanıtı ve zenginleştirilmiş probe seti
-(`schema-probe@2`) çalışıyor; üretilen manifestler `inspector.suggest`
-ile doğrudan politika taslağına dönüşüyor. eBPF sensör stretch'te kalır
-(§5.4: ayrıcalık ister, macOS Docker Desktop'ta pratik değil).
+V5: timeline UI (oturum, kararlar, onaylar ve zincir görünümü), attack
+graph ve policy studio. Faz 3'te interaktif insan onayı akışı çalışıyor:
+`approve` kararı `/dev/tty` üzerindeki insana bağlanır, karar `approval`
+olayı olarak zincire yazılır, zaman aşımı `defaults.approval_timeout`
+ile fail-closed çözümlenir ve replay kayıtlı onayla deterministik kalır.
+Örnek politikalardaki (`readonly-research`, `coding-agent`) lethal-trifecta
+kuralları `cli` kanalına bağlı. eBPF sensör stretch'te kalır (§5.4:
+ayrıcalık ister, macOS Docker Desktop'ta pratik değil).
 
 ## Etik
 
