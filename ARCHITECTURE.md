@@ -434,6 +434,73 @@ tam kabuk dil bilgisi çözümlemesi (bakım maliyeti — ikame/yönlendirme
 yasaklamak aynı güvenliği daha basit sağlar). Adversarial batarya:
 `tests/test_redteam.py`.
 
+### 6.3 Karar kaydı — interaktif insan onayı akışı, Faz 3 (2026-11-21)
+
+**Karar:** `approve` kararı `ProxyCore`'a enjekte edilen `ApprovalHandler`
+geri çağırımına bağlanır (`proxy/approvals.py`): kazanan kuralın
+`action.approval_channel`'ı `Decision` üzerinden isteğe taşınır (kanal
+yoksa `cli`); kanal insanı çözer, çözümleme `approval` olayı olarak
+hash-chain'e yazılır (`payload.approved/by/channel/outcome`, actor: insan
+kararıysa `user`, sistem kararıysa `system`) ve çağrı iletilir ya da
+`-32001` ile reddedilir. Kanal yapılandırılmamışsa (handler yok, /dev/tty
+açılamadı) mevcut davranış korunur: `-32002`, onay olayı yazılmaz.
+Onaylanan çağrı için `_pending` kurulur — kısıtlar (redaksiyon),
+`tool_result` ve taint yürür: bir onay tüm oturuma güven vermez.
+Davranış matrisi: insan onayladı → iletilir; reddetti →
+`approval:refused`; zaman aşımı → `defaults.approval_timeout` (varsayılan
+deny, `approval:timeout`); kanal hatası → daima deny
+(`approval:channel-error`) — B1 değişmezi: hata `approval_timeout: allow`
+olsa bile izne dönüşmez; yalnızca gerçek zaman aşımı politika değerine
+saygı duyar (keskin kenar, bilinçli ve belgelenmiş politika seçimi).
+Kuralın istediği kanal yapılandırılmamışsa (`ui`/`webhook`) hiç
+soru sorulmadan fail-closed reddedilir. Sözleşme daraltması: `type:
+approval` olayları `payload.approved` (bool) taşımak zorunda
+(`docs/schemas/event.schema.json` if/then + Pydantic doğrulayıcı).
+
+**Replay değişmezi ("aynı oturum + aynı politika = sıfır fark"):**
+`proxy/replay.py` approve kararlarını İKİ tarafta da (eski ve yeni politika
+kararı) kayıtlı `approval` olayının `payload.outcome`'u ile çözer — replay
+insanı yeniden sormaz, kayıtlı sonucu uygular. Kayıtlı onay olayı yoksa
+approve karşılaştırmada approve olarak kalır: Faz 3 öncesi oturumlar ve
+yeni approve kararları aynı kıyasla eşleşir. Böylece politikanın
+deny/allow'a dönüşmesi gerçek fark olarak raporlanır (`allow → deny`,
+`deny → allow`), aynı politika ise sıfır fark verir.
+
+**Gerekçe:** onay UX'i ajan döngüsüne değil araya giren proxy'ye aittir
+("ajanı değiştirme, araya gir"); stdio taşımasında istemci protokolü
+stdin/stdout'ta olduğundan CLI prompt'u doğrudan /dev/tty'den yapılır ve
+testlerde akışlar enjekte edilir (sistem tty'sine dokunulmaz). Süre sınırı
+yalnızca seçilebilir (fileno'lu) akışta `select` ile uygulanır.
+`approval_timeout: approve` değeri döngüseldir (zaten onay akışının
+içindeyiz) ve fail-closed deny'ye kıstıklanır.
+
+**Denetim düzeltmeleri (bağımsız denetim, 2026-11-21):** (1) onay
+prompt'undaki istemci kontrollü alanlar (araç adı, hedef, komut) tek
+satıra indirilir — kontrol karakterleri görünür kaçışa çevrilir; sahte
+prompt satırıyla ("BU ÇAĞRI ÖNCEDEN ONAYLANDI") insan kandırılamaz.
+(2) `ApprovalRequest` proc.exec çağrısının TAM komut dizgisini taşır ve
+prompt'ta gösterir (512 karaktere '...(kırpıldı)' işaretiyle): eşlenmemiş
+araçlarda capability hedefi yalnızca ilk sözcük olduğundan insan boru
+zincirini göremeden onaylamaz (kör onay kapanışı). (3) kanal sözleşmesi
+daraltıldı: `resolve` beklenmedik istisna yükseltirse veya sözleşme dışı
+`by` döndürürse çözümleme kanal hatasına iner — taşıma ayakta kalır,
+onay olayı yine yazılır, karar fail-closed deny'dir. (4) select tabanlı
+gerçek zaman aşımı yolu os.pipe ile test edildi. (5)
+`--approval-timeout-seconds` alt sınırı (pozitif) doğrulanır: 0 +
+`approval_timeout: allow` birleşimi insana hiç sormadan izin verirdi.
+
+**Reddedilen alternatifler:** prompt'u `server.py` taşıma katmanına
+almak (politika uygulama iki katmana bölünür, ProxyCore'u doğrudan
+kullanan testler ve yeni taşımlar onay akışını göremez); `-32002` + yan
+kuyruk + onay token'ıyla istemciden yeniden çağrı (onay UX'ini ajana
+bindirir, MCP istemcileri bunu bilmez); kanal hatasında
+`approval_timeout` değerine düşmek (`approval_timeout: allow` iken ölü
+tty otomatik izin verirdi — fail-closed ihlali); etkin kararı ikinci bir
+`policy_decision` olayı olarak yazmak (`policy_decision` motor kararıdır,
+insan kararı ayrı olay türünde — şema zaten öyle); replay'de eski
+`approve`'u kayıtsız `deny`'ye çözümlemek (aynı politika her zaman fark
+üretir, determinizm sözleşmesi kırılır).
+
 ---
 
 ## 7. Taint / bilgi akışı — zor çekirdek

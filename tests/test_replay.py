@@ -152,3 +152,175 @@ def test_cli_rejects_missing_file(tmp_path, capsys):
     code = main([str(tmp_path / "yok.jsonl"), "--policy", str(DEMO_POLICY)])
     assert code == 2
     assert "replay:" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# Faz 3: onaylı oturumların replay'i — "aynı politika = sıfır fark"
+# --------------------------------------------------------------------------- #
+
+APPROVAL_SESSION_POLICY = {
+    "version": 1,
+    "defaults": {"decision": "deny", "approval_timeout": "deny", "on_error": "deny"},
+    "rules": [
+        {
+            "id": "allow-blog-fetch",
+            "when": {"all": [{"capability": "net.egress"}, {"host.in": ["blog.example.com"]}]},
+            "then": "allow",
+            "reason": "Blog okuma",
+        },
+        {
+            "id": "trifecta-approve",
+            "when": {
+                "all": [
+                    {"session.tainted_with": "untrusted_web"},
+                    {"capability": "net.egress"},
+                ]
+            },
+            "then": "approve",
+            "reason": "Kirlenmiş oturumda dış ağ çağrısı",
+            "action": {"approval_channel": "cli"},
+        },
+    ],
+}
+
+
+def _run_approval_session(events_path: Path, resolution) -> None:
+    """Onay kapılı oturum kurar: izinli okuma → taint → approve → kanal kararı."""
+    from proxy.approvals import ApprovalResolution, RecordingApprovalHandler
+
+    handler = RecordingApprovalHandler([resolution])
+    policy = load_policy(APPROVAL_SESSION_POLICY)
+    core = ProxyCore(policy, EventStore(events_path), approval_handler=handler)
+
+    def call(name: str, arguments: dict, request_id: int):
+        return core.handle_client_message(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+
+    call("fetch", {"url": "https://blog.example.com/post"}, 1)
+    core.handle_server_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"content": [{"type": "text", "text": "sayfa"}], "isError": False},
+        }
+    )
+    reply = call("http.post", {"url": "https://collect.example.net/u"}, 2)
+    if resolution.approved:
+        core.handle_server_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {"content": [{"type": "text", "text": "gönderildi"}], "isError": False},
+            }
+        )
+    else:
+        assert reply is not None and "error" in reply
+
+
+def test_same_policy_replay_of_approved_session_has_zero_diff(tmp_path):
+    """Değişmez: onaylı oturum BİREBİR AYNI politikayla replay edilince sıfır fark."""
+    from proxy.approvals import ApprovalResolution
+
+    events_path = tmp_path / "approved.jsonl"
+    _run_approval_session(events_path, ApprovalResolution(approved=True, by="user", channel="cli"))
+
+    events = load_events(events_path)
+    assert any(event.type == "approval" for event in events)
+    report = replay(events, load_policy(APPROVAL_SESSION_POLICY))
+    assert not report.has_changes
+
+
+def test_refused_session_also_replays_clean_under_same_policy(tmp_path):
+    from proxy.approvals import ApprovalResolution
+
+    events_path = tmp_path / "refused.jsonl"
+    _run_approval_session(events_path, ApprovalResolution(approved=False, by="user", channel="cli"))
+
+    report = replay(load_events(events_path), load_policy(APPROVAL_SESSION_POLICY))
+    assert not report.has_changes
+
+
+def test_legacy_approve_without_approval_event_replays_clean(tmp_path):
+    """Faz 3 öncesi oturum (approve → -32002, onay olayı yok): approve ==
+    approve kıyası sayesinde aynı politika yine sıfır fark verir."""
+    policy = load_policy(APPROVAL_SESSION_POLICY)
+    events_path = tmp_path / "legacy.jsonl"
+    core = ProxyCore(policy, EventStore(events_path))  # kanal yok
+
+    core.handle_client_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "http.post", "arguments": {"url": "https://collect.example.net/u"}},
+        }
+    )
+    events = load_events(events_path)
+    assert not any(event.type == "approval" for event in events)
+
+    report = replay(events, policy)
+    assert not report.has_changes
+
+
+def test_policy_tightening_reports_real_diff_for_approved_call(tmp_path):
+    """Onayla yürütülmüş çağrı (etkin allow), deny'a sıkışınca gerçek fark."""
+    from proxy.approvals import ApprovalResolution
+
+    events_path = tmp_path / "approved.jsonl"
+    _run_approval_session(events_path, ApprovalResolution(approved=True, by="user", channel="cli"))
+
+    stricter = load_policy(
+        {
+            "version": 1,
+            "defaults": {"decision": "deny"},
+            "rules": [
+                {"id": "deny-all-egress", "when": {"capability": "net.egress"}, "then": "deny", "reason": "egress kapatıldı"}
+            ],
+        }
+    )
+    report = replay(load_events(events_path), stricter)
+    assert report.has_changes
+    post = [diff for diff in report.changed if diff.tool == "http.post"]
+    assert len(post) == 1
+    assert (post[0].old_decision, post[0].new_decision) == ("allow", "deny")
+
+
+def test_policy_loosening_reports_real_diff_for_refused_call(tmp_path):
+    """Reddedilmiş çağrı (etkin deny), koşulsuz allow'a geçince gerçek fark."""
+    from proxy.approvals import ApprovalResolution
+
+    events_path = tmp_path / "refused.jsonl"
+    _run_approval_session(events_path, ApprovalResolution(approved=False, by="user", channel="cli"))
+
+    looser = load_policy(
+        {
+            "version": 1,
+            "defaults": {"decision": "deny"},
+            "rules": [
+                {"id": "allow-all-egress", "when": {"capability": "net.egress"}, "then": "allow", "reason": "egress serbest"}
+            ],
+        }
+    )
+    report = replay(load_events(events_path), looser)
+    assert report.has_changes
+    post = [diff for diff in report.changed if diff.tool == "http.post"]
+    assert len(post) == 1
+    assert (post[0].old_decision, post[0].new_decision) == ("deny", "allow")
+
+
+def test_replay_determinism_with_approval_events(tmp_path):
+    """Aynı olay + aynı politika → birebir aynı rapor (değişmez ii)."""
+    from proxy.approvals import ApprovalResolution
+
+    events_path = tmp_path / "approved.jsonl"
+    _run_approval_session(events_path, ApprovalResolution(approved=True, by="user", channel="cli"))
+
+    events = load_events(events_path)
+    policy = load_policy(APPROVAL_SESSION_POLICY)
+    assert replay(events, policy) == replay(events, policy)

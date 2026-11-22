@@ -59,7 +59,7 @@ rules:
     then: approve
     reason: "Güvenilmeyen içerik sonrası dış ağ çağrısı"
     action:
-      approval_channel: ui
+      approval_channel: cli
 
   - id: redact-secrets-in-output
     when:

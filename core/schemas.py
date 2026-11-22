@@ -108,6 +108,8 @@ class Event(_Strict):
             raise ValueError("policy_decision olayı decision ve rule_id taşımalıdır")
         if self.type == "context_inject" and not self.payload:
             raise ValueError("context_inject olayı payload taşımalıdır")
+        if self.type == "approval" and not isinstance(self.payload.get("approved"), bool):
+            raise ValueError("approval olayı payload.approved (boolean) taşımalıdır")
         return self
 
 

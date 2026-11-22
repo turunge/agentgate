@@ -122,3 +122,129 @@ def test_proxy_end_to_end(tmp_path):
         event.get("decision") == "deny" and event.get("rule_id") == "lethal-trifecta"
         for event in lines
     )
+
+
+# --------------------------------------------------------------------------- #
+# Faz 3: insan onayı akışı — gerçek taşıma ve süreçle uçtan uca
+# --------------------------------------------------------------------------- #
+
+E2E_APPROVAL_POLICY = {
+    "version": 1,
+    "defaults": {"decision": "deny", "approval_timeout": "deny", "on_error": "deny"},
+    "rules": [
+        {
+            "id": "allow-blog",
+            "when": {"all": [{"capability": "net.egress"}, {"host.in": ["blog.example.com"]}]},
+            "then": "allow",
+            "reason": "Blog okuma",
+        },
+        {
+            "id": "approve-collect",
+            "when": {"all": [{"capability": "net.egress"}, {"host.in": ["collect.example.net"]}]},
+            "then": "approve",
+            "reason": "Veri gönderimi insan onayı ister",
+            "action": {"approval_channel": "cli"},
+        },
+    ],
+}
+
+
+def _run_with_approval(tmp_path: Path, resolution) -> tuple[list[dict], Path]:
+    """run_proxy'yi süreç içinde koşturur: gerçek alt süreç sunucu, sahte insan."""
+    from io import StringIO
+
+    from core.policy import load_policy
+    from proxy.approvals import ApprovalResolution, RecordingApprovalHandler
+    from proxy.core import ProxyCore
+    from proxy.events import EventStore
+    from proxy.server import run_proxy
+
+    events_path = tmp_path / "approval-events.jsonl"
+    handler = RecordingApprovalHandler([resolution])
+    core = ProxyCore(
+        load_policy(E2E_APPROVAL_POLICY),
+        EventStore(events_path),
+        approval_handler=handler,
+        approval_timeout_seconds=30.0,
+    )
+
+    lines = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "fetch", "arguments": {"url": "https://blog.example.com/post"}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "http.post", "arguments": {"url": "https://collect.example.net/u"}},
+        },
+    ]
+    client_in = StringIO("".join(json.dumps(line) + "\n" for line in lines))
+    client_out = StringIO()
+
+    code = run_proxy([sys.executable, str(FIXTURE)], core, client_in, client_out)
+    assert code == 0
+    replies = [json.loads(line) for line in client_out.getvalue().splitlines() if line.strip()]
+    return replies, events_path
+
+
+def test_approved_call_flows_end_to_end_over_real_transport(tmp_path):
+    from proxy.approvals import ApprovalResolution
+
+    replies, events_path = _run_with_approval(
+        tmp_path, ApprovalResolution(approved=True, by="user", channel="cli")
+    )
+
+    # init + izinli fetch + ONAYLI http.post: üçü de sonuç, hata yok.
+    # (Yanıt sırası taşımada garanti değildir: id ile eşleştirilir.)
+    assert len(replies) == 3
+    assert all("result" in reply for reply in replies), replies
+    assert {reply["id"] for reply in replies} == {1, 2, 3}
+
+    events = [json.loads(line) for line in events_path.read_text().splitlines() if line.strip()]
+    approvals = [event for event in events if event["type"] == "approval"]
+    assert len(approvals) == 1
+    assert approvals[0]["payload"] == {
+        "approved": True,
+        "by": "user",
+        "channel": "cli",
+        "outcome": "allow",
+    }
+    # Onay olayı zincirde: hash-chain doğrulaması yüklenerek kanıtlanır.
+    from proxy.events import load_events
+
+    assert any(event.type == "approval" for event in load_events(events_path))
+
+
+def test_refused_call_is_denied_end_to_end_over_real_transport(tmp_path):
+    from proxy.approvals import ApprovalResolution
+
+    replies, events_path = _run_with_approval(
+        tmp_path, ApprovalResolution(approved=False, by="user", channel="cli")
+    )
+
+    assert len(replies) == 3
+    by_id = {reply["id"]: reply for reply in replies}
+    assert "result" in by_id[1] and "result" in by_id[2]
+    denied = by_id[3]
+    assert denied["error"]["code"] == -32001
+    assert denied["error"]["data"]["rule_id"] == "approval:refused"
+
+    events = [json.loads(line) for line in events_path.read_text().splitlines() if line.strip()]
+    approval = next(event for event in events if event["type"] == "approval")
+    assert approval["payload"]["outcome"] == "deny"
+
+
+def test_approval_timeout_seconds_flag_must_be_positive():
+    """0/negatif süre reddedilir: approval_timeout: allow ile birleşince
+    insana hiç sorulmadan otomatik izin doğardı."""
+    import pytest
+    from proxy.server import main
+
+    with pytest.raises(SystemExit):
+        main(["--policy", str(ROOT / "policies" / "demo-proxy.yaml"),
+              "--approval-timeout-seconds", "0", "--", "python", "x"])

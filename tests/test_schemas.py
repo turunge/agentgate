@@ -88,3 +88,18 @@ def test_pydantic_taint_accepts_schema_examples():
     segment = ContextSegment.model_validate(segment_example)
     assert segment.length == 1420
 
+
+
+def test_pydantic_event_rejects_approval_without_approved_flag():
+    """Faz 3 sözleşmesi: approval olayı payload.approved (bool) taşımak zorunda."""
+    example = SCHEMAS["event.schema.json"]["examples"][1]
+    assert example["type"] == "approval"
+    broken = {**example, "payload": {"channel": "cli"}}
+    with pytest.raises(ValueError, match="payload.approved"):
+        Event.model_validate(broken)
+
+
+def test_json_schema_approval_example_is_indexed_and_valid():
+    example = SCHEMAS["event.schema.json"]["examples"][1]
+    assert example["payload"]["approved"] is True
+    assert example["payload"]["outcome"] == "allow"
