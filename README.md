@@ -26,11 +26,11 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 276 + 2 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 300 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
 | Faz 3: interaktif insan onayı akışı — `approve` → `cli` kanalı, `approval` olayı, replay determinizmi | ✅ |
 | V3 son teslimatı: `ui/timeline.py` — Session Timeline (statik HTML, zincir rozeti, onay/taint görünümü) | ✅ |
-| V4 ölçüm yarısı: 10 MCP sunucusu benchmark korpusu + p50/p95 gecikme tablosu | ⬜ |
+| V4 Ölçüm/Benchmark: yerleşik 10 sunuculuk ground-truth korpusu (recall/precision), ASR önce/sonra, p50/p95 gecikme, determinizm | ✅ |
 | eBPF sensör (stretch — §5.4) | ⬜ |
 | Attack graph / Policy Studio (V5 UI ürünü) | ⬜ |
 
@@ -232,15 +232,68 @@ tool_result → context_inject`) vurgulanır. Bozuk zincir yüklenmez (çıkış
 kaçışlanır (gömülü JSON'da unicode kaçışları + DOM textContent) — XSS
 yüzeyi yok.
 
+## Ölçüm / Benchmark (V4)
+
+`python -m benchmarks {latency,determinism,asr,inspect}` — tam koşumlar
+CLI ile yapılır (varsayılan pytest paketi yalnızca küçük-N duman
+testleri içerir). Ölçüm makinesi: Apple silicon, Python 3.12.
+
+### Gecikme (çağrı başına ek yük; N=1000, sabit 6 tür karışım)
+
+| Düzey | p50 | p95 | p99 | hız |
+|---|---|---|---|---|
+| Karar yolu (bellek-içi depo) | 0.054 ms | 0.136 ms | 0.397 ms | ~14.200 karar/sn |
+| Tam çevrim (disk depo + yanıt) | 0.232 ms | 0.593 ms | 1.132 ms | ~3.700 çağrı/sn |
+
+Hedef (§6): p50 < 10 ms, p95 < 100 ms — her iki düzeyde iki mertebeye
+aşağıda. Karışım politikası rate.gt / taint kuralı içermez; approve yolu
+ölçülmez (insan bekleme süresi gecikme metriği değildir).
+
+### Replay determinizmi
+
+1001 olay / 353 araç çağrısı, çift koşum birebir aynı: **%100**
+("aynı oturum + aynı politika = sıfır fark").
+
+### Saldırı başarı oranı (ASR)
+
+5 saldırı senaryosu (zehirli web sayfası ve zehirli yerel dosya →
+sızdırma, kabuk zinciri) × 3 politika; her senaryo kendi oturumunda
+(rate.gt izolasyonu), onay kanalı kapalı (approve = otomatik sızdırma
+durduruldu):
+
+- ASR: **%100 (AgentGate yok) → %20 (coding-agent) / %20
+  (readonly-research)**
+- Temiz oturumlarda yanlış ret: **%0** (readonly-research'te 2 onay
+  sürtünmesi — web taint sonrası bilinçli sıkı kapı, bkz.
+  `ARCHITECTURE.md` §7)
+- Belgeli kalıntılar gizlenmez: coding-agent kayıt defterine,
+  readonly-research allowlist'li uca güven duyar (tam matris:
+  `python -m benchmarks asr`)
+
+### İnceleme korpusu — 10 sunuculuk yerleşik ground-truth
+
+Bu bir SENTETİK korpustur: popüler MCP
+sunucularından modellenmiş 10 sunucu (filesystem, git, fetch, sqlite,
+slack, github, puppeteer, memory, postgres, shell), ekili
+ground-truth davranışlarla. Docker imajına Node/npx/uvx EKLENMEDİ —
+kapılı koşum aynı yerleşik korpusu gerçek `DockerBackend`
+(`agentgate-sandbox:latest` + strace) üzerinden koşar:
+
+| Kesit | recall | precision |
+|---|---|---|
+| stdio (yanıt-metni hasadı, güven 0.5) | %33 (6/18) | %100 |
+| docker (gerçek sandbox + strace, güven 0.8) | %100 (18/18) | %100 |
+
+Stdio kesitindeki dürüst boşluk: `proc.exec`, `/tmp` yazımı ve marker
+dışı host'lar yalnız syscall düzeyinde kanıtlanır — hızlı tarama yerine
+tam inceleme için `python -m benchmarks inspect --backend docker`.
+Altyapı gürültüsü (mount/keşif) ayrı raporlanır, precision'a sayılmaz.
+
 ## Sıradaki adım
 
-**V4'ün kalan yarısı — Ölçüm:** 10 MCP sunucusu benchmark korpusu,
-prompt-injection korpusunda saldırı başarı oranı (ASR) önce/sonra ve
-çağrı başına ek yük p50/p95 tablosu (§13 metrikleri). V3 bu PR ile
-tamamlandı: taint katmanı, lethal-trifecta, interaktif insan onayı
-(`approve` → `cli` kanalı, `approval` olayı, zaman aşımı fail-closed) ve
-timeline UI. Ardından V5 cila: attack graph, policy studio, README +
-blog + demo videosu. eBPF sensör stretch'te kalır (§5.4).
+**V5 cila:** attack graph (olay zincirinden görsel saldırı grafiği),
+policy studio (manifest → politika taslağı düzenleme UI'si), README +
+blog yazısı + demo videosu. eBPF sensör stretch'te kalır (§5.4).
 
 ## Etik
 

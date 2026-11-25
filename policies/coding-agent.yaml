@@ -73,7 +73,9 @@ rules:
   - id: lethal-trifecta
     when:
       all:
-        - session.tainted_with: untrusted_web
+        - any:
+            - session.tainted_with: untrusted_web
+            - session.tainted_with: file
         - capability: net.egress
         - not:
             host.in:
@@ -81,7 +83,7 @@ rules:
               - "pypi.org"
               - "files.pythonhosted.org"
     then: approve
-    reason: "Güvenilmeyen içerik sonrası allowlist dışı egress"
+    reason: "Güvenilmeyen içerik (web veya yerel dosya) sonrası allowlist dışı egress"
 
   - id: rate-limit-shell
     when:
