@@ -517,6 +517,8 @@ Oturuma **güven etiketi** eklenir. Bir kez `untrusted_web` etiketi girdiyse, ot
 
 Temizleme (declassification) yalnızca **kullanıcı onayıyla** veya oturum sonunda olur. Bu katman, taint'i tam bilemesek de lethal trifecta'yı keser.
 
+**Bilinçli sıkılaştırma (örnek politika):** `readonly-research`, web taint sonrası allowlist'li host'ları da onay kapısına alır — güvenilmeyen içerik sonrası allowlist güveni sızıntı yüzeyi açar; düşük sürtünmeli `coding-agent` ile bu sıkı profil arasındaki ödünleşim benchmark tablosunda görünür (`benchmarks/asr.py`).
+
 ### Katman B — Provenance sezgisi (hassas, açıklanabilir)
 
 Proxy, gördüğü her içerik parçasını (`context_inject`: tool sonucu, fetch edilen sayfa, dosya içeriği) etiketler. Giden tool argümanı bu parçalarla karşılaştırılır:
@@ -672,7 +674,7 @@ agentgate/
 | 1–3 | **V1 — Proxy + allowlist** | stdio MCP proxy, YAML politika, audit log, `deny` çalışıyor, 2 dk demo |
 | 4–6 | **V2 — Inspector** | Docker sandbox, fs/net/exec kaydı, declared⇄observed diff, rapor |
 | 7–10 | **V3 — IFC + onay** | taint katmanı, lethal-trifecta, onay akışı, timeline UI |
-| 11–14 | **V4 — Replay + ölçüm** | replay, `policy test`, 10 MCP sunucusu benchmark, latency tablosu |
+| 11–14 | **V4 — Replay + ölçüm** | replay, `policy test`, 10 MCP sunucusu benchmark, latency tablosu — **tamamlandı** (PR #2 replay; `benchmarks/`: gecikme p50/p95, determinizm %100, ASR önce/sonra, 10 sunuculuk yerleşik ground-truth korpusu stdio+kapılı Docker) |
 | 15–18 | **V5 — Cila** | attack graph, redaksiyon, README + blog + demo videosu |
 | 19–24 | **Stretch** | eBPF sensör, gVisor, politika önerisi (manifest→policy), çoklu oturum |
 

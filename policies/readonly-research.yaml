@@ -14,7 +14,10 @@ rules:
   - id: allow-http-get
     when:
       all:
-        - tool.name.matches: "http.*"
+        - any:
+            - tool.name.matches: "http.*"
+            - tool.name: "fetch"
+            - tool.name: "web.fetch"
         - host.in:
             - "*.wikipedia.org"
             - "*.github.com"
@@ -58,6 +61,21 @@ rules:
         - capability: net.egress
     then: approve
     reason: "Güvenilmeyen içerik sonrası dış ağ çağrısı"
+    action:
+      approval_channel: cli
+
+  - id: lethal-trifecta-file
+    when:
+      all:
+        - session.tainted_with: file
+        - capability: net.egress
+        - not:
+            host.in:
+              - "*.wikipedia.org"
+              - "*.github.com"
+              - "docs.python.org"
+    then: approve
+    reason: "Güvenilmeyen yerel dosya içeriği sonrası allowlist dışı egress"
     action:
       approval_channel: cli
 
