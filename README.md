@@ -26,13 +26,14 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 300 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 341 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
 | Faz 3: interaktif insan onayı akışı — `approve` → `cli` kanalı, `approval` olayı, replay determinizmi | ✅ |
 | V3 son teslimatı: `ui/timeline.py` — Session Timeline (statik HTML, zincir rozeti, onay/taint görünümü) | ✅ |
 | V4 Ölçüm/Benchmark: yerleşik 10 sunuculuk ground-truth korpusu (recall/precision), ASR önce/sonra, p50/p95 gecikme, determinizm | ✅ |
 | eBPF sensör (stretch — §5.4) | ⬜ |
-| Attack graph / Policy Studio (V5 UI ürünü) | ⬜ |
+| V5 ilk dilim: `ui/attack_graph.py` — Attack Graph (statik SVG, taint/karar kenarları, kesikli engellenen kenar) | ✅ |
+| Policy Studio (V5 UI ürünü) | ⬜ |
 
 ## Çalıştırma
 
@@ -81,6 +82,7 @@ docs/
 policies/*.yaml
 ui/
   timeline.py     # oturum → statik timeline HTML (python -m ui.timeline)
+  attack_graph.py # oturum → statik saldırı grafiği SVG (python -m ui.attack_graph)
 ```
 
 ## Proxy'yi çalıştırma
@@ -232,6 +234,31 @@ tool_result → context_inject`) vurgulanır. Bozuk zincir yüklenmez (çıkış
 kaçışlanır (gömülü JSON'da unicode kaçışları + DOM textContent) — XSS
 yüzeyi yok.
 
+## Attack Graph
+
+```bash
+# Kaydedilmiş oturumu saldırı grafiğine çevir (offline, harici kaynak yok)
+.venv/bin/python -m ui.attack_graph events/session.jsonl --title "Oturum incelemesi"
+# çıktı: events/session.jsonl.graph.html — tarayıcıda aç
+```
+
+Görünüm: içerik kaynağı → ajan → araç çağrısı → hedef katmanlı grafiği
+(ARCHITECTURE.md §10.2). Her çağrı, karar rengiyle boyanan iki kenarlı bir
+yol olarak okunur (ajan→çağrı→hedef): izin yeşil düz, ret kırmızı KESİK,
+onay amber — onay istenen çağrıda insan reddettiyse veya onay olayı
+yoksa kenar kesiktir (fail-closed: çağrı araca hiç ulaşmadı). Taint girişi
+mor kenarla kaynaktan ajana iner; kirlenmiş oturumda yapılan çağrılar mor
+nokta taşır — taint oturum-düzeyidir, "bu çağrı şu kaynaktan türedi"
+kenarı veri uydurmak olurdu (ProxyCore çağrı-başına provenance yazmaz).
+Kaynak düğümleri `(trust, source_ref)` çiftine göre birleşir; tooltip'inde
+ilk enjeksiyonun olay sırası yazılıdır (zamansal nedensellik). Hedefler
+`(kind, target)` çiftine göre birleşir. Renk tek başına taşınmaz: kesikli
+çizgi + metin rozeti + efsane ikincil kodlamadır. Düğüm tıklaması
+bağlantılı alt grafiği vurgular; bozuk zincir yüklenmez (çıkış 2, replay
+sözleşmesi). Güvenilmeyen dizgiler SVG'de varlık kaçışlarıyla, gömülü
+JSON'da unicode kaçışlarıyla taşınır — XSS yüzeyi yok. Determinizm: aynı
+olay listesi bayt-birebir aynı HTML'i üretir.
+
 ## Ölçüm / Benchmark (V4)
 
 `python -m benchmarks {latency,determinism,asr,inspect}` — tam koşumlar
@@ -291,9 +318,9 @@ Altyapı gürültüsü (mount/keşif) ayrı raporlanır, precision'a sayılmaz.
 
 ## Sıradaki adım
 
-**V5 cila:** attack graph (olay zincirinden görsel saldırı grafiği),
-policy studio (manifest → politika taslağı düzenleme UI'si), README +
-blog yazısı + demo videosu. eBPF sensör stretch'te kalır (§5.4).
+**V5 kalanı:** policy studio (manifest → politika taslağı düzenleme +
+kaydedilmiş oturum üzerinde anlık "şu an ne olurdu" replay önizlemesi),
+README + blog yazısı + demo videosu. eBPF sensör stretch'te kalır (§5.4).
 
 ## Etik
 

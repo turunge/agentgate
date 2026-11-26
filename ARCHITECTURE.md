@@ -645,6 +645,60 @@ taşır (başlık/istatistik sunucu tarafında işlenmiş; ölü veri yok);
 fazlardan taşan): hash zinciri imza içermez — bütünlük sağlar, özgünlük
 sağlamaz; ui bu yüzden tüm dizgileri güvenilmeyen muameleye tabi tutar.
 
+### 10.2 Karar kaydı — Attack Graph statik SVG üreticisi (2026-11-26)
+
+**Karar:** `ui/attack_graph.py` kaydedilmiş oturumu kendi-kendine-yeten
+statik HTML'e (gömülü SVG) çevirir (`python -m ui.attack_graph
+<events.jsonl> [--out] [--title]`): zincir `load_events` ile doğrulanır
+(bozuksa çıkış 2 — replay/timeline sözleşmesi, HTML üretilmez),
+`build_attack_graph_model` saf veriyle düğüm/kenarları üretir,
+`layout_nodes` katmanlı deterministik yerleşimi hesaplar (kaynak | ajan |
+çağrı | hedef; sabit nokta sabitleri, çağrılar seq sırasıyla), render
+SVG'yi sunucu tarafında üretir; vanilla JS yalnızca vurgu/tooltip
+etkileşimini taşır (textContent, innerHTML yok). Karar/onay atfı
+`parent_id` üzerinden ilk-kayıt-yetkilidir (`proxy/replay.py` `setdefault`
+paritesi: aynı parent'a ikinci karar/onay olayı ilkini ezmez). Approve
+çözümlemesi fail-closed: yalnız kayıtlı onayın `outcome == "allow"`
+literal'i "çağrı ulaştı" demektir — onay olayı yoksa veya sonuç başka
+değerse kenar kesikli çizilir (-32001/-32002 gerçeği; `payload.outcome`
+istemci-uydurabilir olduğu için literal denetimi zorunludur). Taint dürüst
+gösterilir: ProxyCore taint'i oturum-düzeyi ve monoton tutar, çağrı-başına
+provenance yazmaz; bu yüzden kaynak→ajan mor kenarı + kirlenmiş oturumda
+yapılan çağrı düğümünde mor nokta çizilir, çağrı-başına taint anlık
+görüntüsü düğüm verisinde taşınır. Kaynak düğümleri `(trust, source_ref)`
+çiftine göre birleşir; detail'inde ilk enjeksiyonun olay sırası yazılıdır
+(zamansal nedensellik ipucu). Hedefler `(kind, target)` çiftine göre
+birleşir. Kesikli kenar = "çağrı araca hiç ulaşmadı" (§10 spesifikasyonu).
+Determinizm: kümeler çıktıya `sorted()` ile girer (hash randomizasyonu
+kapanışı); aynı olay listesi bayt-birebir aynı HTML'i üretir (testle
+kanıtlı). Kaçışlama: SVG metin/attribute değerleri `html.escape(quote=True)`
+ile (attribute'lar daima çift tırnak), gömülü JSON `\uXXXX` kaçışlarıyla,
+token ikamesi tek geçişli; renk tek başına asla — kesikli çizgi + metin
+rozet + efsane ikincil kodlamadır (karar paleti CVD'de kırmızı↔amber
+ayrımında zayıftır).
+
+**Gerekçe:** §10.2 spesifikasyonu ("içerik kaynağı → ajan → tool → hedef;
+engellenen kenar kesik çizgi") timeline'ın (§10.1) model üreticisi /
+render ayrımı üzerine birebir kurulur: sıfır yeni bağımlılık, offline,
+JS kapalıyken bile graf görünür (SVG sunucu tarafında üretilir),
+yerleşim/kesme/kaçışlama Python'da saf ve doğrudan test edilir
+(determinizm testi HTML bayt-eşitliğidir).
+
+**Reddedilen alternatifler:** (1) istemci-tarafı JS layout +
+`createElementNS` — determinizm Python'da test edilemezdi, kaçışlama yüzeyi
+çiftleşirdi; (2) Graphviz/d3/Mermaid — yeni üçüncü parti bağımlılık ya da
+harici kaynak, offline değişmezi ihlali; (3) kaynak→her-kirlenmiş-çağrı
+kenarları — olay günlüğü kanıtlamıyor (provenance boş, taint oturum-düzeyi),
+denetim aracında veri uydurmaktır; (4) çağrı sayısı tavanı — denetim
+aracında düğüm gizlemek fail-open görüntüdür; (5) koyu mod — timeline
+chrome ile parite önce gelir.
+
+**Bilinen sınırlar:** çok çağrılı oturum (353 çağrılı benchmark oturumu)
+uzun dikey sayfa üretir — veri gizlemek pahasına düzeltildi; hash zinciri
+bütünlük sağlar, özgünlük sağlamaz (10.1'den taşan); `finding` olayları
+proxy oturumlarında bulunmadığı için graf kapsamı dışıdır (inspector
+bulguları manifestte zaten raporlanır).
+
 ---
 
 ## 11. Depo yapısı
