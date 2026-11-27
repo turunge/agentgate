@@ -461,3 +461,47 @@ def test_cli_write_error_exits_2(tmp_path):
     assert result.returncode == 2
     assert "timeline:" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_cli_invalid_unicode_title_exits_2(tmp_path):
+    """Geçersiz UTF-8 başlık (argv surrogate): ham traceback yerine
+    anlaşılır hata + çıkış 2 — attack_graph ile aynı kapanış."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from proxy.events import canonical_json
+
+    root = Path(__file__).resolve().parents[1]
+    events_path = tmp_path / "session.jsonl"
+    store = EventStore()
+    store.append(
+        {
+            "actor": "agent",
+            "type": "tool_call",
+            "tool": "fetch",
+            "capability": {"kind": "net.egress", "target": "a.example"},
+            "risk": 55,
+            "args": {},
+        }
+    )
+    events_path.write_text(
+        "".join(
+            canonical_json(event.model_dump(mode="json")) + "\n"
+            for event in store.events
+        ),
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "ui.timeline", str(events_path),
+            # Yalız sürroget: fsencode → geçersiz UTF-8 bayt, write_text patlar
+            "--title", "\udcff bozuk başlık",
+        ],
+        cwd=root, capture_output=True, text=True, errors="surrogateescape",
+        timeout=60,
+    )
+    assert result.returncode == 2
+    assert "timeline:" in result.stderr
+    assert "Traceback" not in result.stderr

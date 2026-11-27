@@ -7,6 +7,7 @@ LLM ajanlarının araç çağrılarını iki düzlemde denetleyen güvenlik katm
 
 Mimari: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 Veri modeli: [`docs/data-model.md`](docs/data-model.md)
+Teknik blog + 2 dk demo: [`docs/blog.md`](docs/blog.md)
 
 ## Durum
 
@@ -26,7 +27,7 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 377 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 378 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
 | Faz 3: interaktif insan onayı akışı — `approve` → `cli` kanalı, `approval` olayı, replay determinizmi | ✅ |
 | V3 son teslimatı: `ui/timeline.py` — Session Timeline (statik HTML, zincir rozeti, onay/taint görünümü) | ✅ |
@@ -78,6 +79,7 @@ tests/
   test_inspector_sensors.py test_inspector_docker.py # birim + kapılı Docker
 docs/
   data-model.md
+  blog.md         # teknik blog + 2 dakikalık demo senaryosu
   schemas/*.schema.json
 policies/*.yaml
 ui/
@@ -350,8 +352,21 @@ Altyapı gürültüsü (mount/keşif) ayrı raporlanır, precision'a sayılmaz.
 
 ## Sıradaki adım
 
-**V5 kalanı:** README + blog yazısı + demo videosu (iletişim
-teslimatları). eBPF sensör stretch'te kalır (§5.4).
+**V5 kapanış:** demo videosu (kullanıcı tarafında çekilecek; senaryo
+[`docs/blog.md`](docs/blog.md) içindeki 2 dakikalık demo). Faz 5'in tüm
+kod dilimleri tamamlandı. eBPF sensör stretch'te kalır (§5.4).
+
+## Yapılmayacaklar (non-goals)
+
+Sınırı da yazmak olgunluk göstergesidir (bkz. `ARCHITECTURE.md` §14):
+
+- **Malware analiz sandbox'ı değil** — davranış kaydı yetenek çıkarımı
+  içindir; kötü amaçlı yazılım analizi için sertleştirilmemiştir.
+- **Kurumsal DLP değil** — veri sınıflandırma / kayıp önleme süreci yoktur.
+- **Model jailbreak savunması değil** — model davranışını değil, araç
+  çağrılarını denetler.
+- **Host EDR değil** — uç nokta tehdit tespiti değildir; MCP araç çağrısı
+  düzleminde kalır.
 
 ## Etik
 

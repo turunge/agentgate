@@ -819,6 +819,6 @@ Her aşamanın sonunda **çalışan bir demo** ve **bir metrik** var. Bu, 3. ayd
 
 ## 15. Mülakat anlatısı (30 saniye)
 
-> "Ajanların araç çağrılarını iki taraftan denetleyen bir katman yazdım. Çalıştırmadan önce, Docker sandbox'ta araç sunucusunu koşup gerçekte ne yaptığını syscall ve ağ düzeyinde kaydediyorum; tanıtımında yazanla karşılaştırıp manifest üretiyorum. Çalışma anında ise MCP proxy her çağrıyı kesiyor; içerik kaynağını izleyip politika uyguluyorum. 10 popüler MCP sunucusunda X tanesinde bildirilmemiş ağ erişimi buldum; injection korpusunda saldırı başarı oranını %Y'den %Z'ye düşürdüm, p95 ek yük W ms."
+> "Ajanların araç çağrılarını iki taraftan denetleyen bir katman yazdım. Çalıştırmadan önce, Docker sandbox'ta araç sunucusunu koşup gerçekte ne yaptığını syscall ve ağ düzeyinde kaydediyorum; tanıtımında yazanla karşılaştırıp manifest üretiyorum. Çalışma anında ise MCP proxy her çağrıyı kesiyor; içerik kaynağını izleyip politika uyguluyorum. 10 popüler MCP sunucusunun 6'sında bildirilmemiş yetenek buldum — Docker kesitinde 18 ekili davranışın tamamını, sıfır yanlış bulguyla yakaladım; injection korpusunda saldırı başarı oranını %100'den %20'ye düşürdüm, temiz oturumlarda yanlış ret %0, p95 karar ek yükü 0.136 ms, replay determinizmi %100."
 
-Sayıları sen dolduruyorsun; cümle kalıbı hazır.
+Sayılar ölçümlerden gelir (README "Ölçüm / Benchmark" bölümü); cümle kalıbı hazır.
