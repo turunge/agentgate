@@ -56,9 +56,14 @@ def host_from_url(url: str) -> str:
     """URL'den host'u tek noktadan (core.normalize) çıkarır.
 
     Şemasız URL'lerde urlparse netloc'u boş bıraktığı için şema eklenir;
-    normalize_host userinfo, yol, sorgu ve fragment'i temizler.
+    protokol-göreli ('//host/...') değerlerde yalnızca şema öneki eklenir —
+    aksi halde 'https:////host' boş netloc verir ve Capability
+    doğrulaması (min_length=1) taşımayı düşürürdü. normalize_host
+    userinfo, yol, sorgu ve fragment'i temizler.
     """
-    if "://" not in url:
+    if url.startswith("//"):
+        url = "https:" + url
+    elif "://" not in url:
         url = f"https://{url}"
     return normalize_host(url)
 

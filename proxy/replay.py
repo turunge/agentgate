@@ -27,7 +27,11 @@ from typing import Any, Iterable, Sequence
 from core.normalize import command_in_allowlist, normalize_command
 from core.policy import Policy, PolicyContext, decide, load_policy
 from core.schemas import Capability, Event
-from proxy.core import enforce_exec_allowlist_floor
+from proxy.core import (
+    constraint_floor_path,
+    enforce_constraint_floors,
+    enforce_exec_allowlist_floor,
+)
 from proxy.events import load_events
 
 RATE_WINDOW_SECONDS = 60.0
@@ -173,6 +177,9 @@ def replay(
         # aksi halde 'aynı olay -> aynı karar' değişmezi kırılırdı.
         if event.capability is not None:
             new = enforce_exec_allowlist_floor(new, event.capability, context)
+        new = enforce_constraint_floors(
+            new, constraint_floor_path(context.path, event.capability), event.args or {}
+        )
         recorded = approvals.get(event.id)
         # Eski ve yeni kararlar aynı kayıtlı onayla çözülür: replay insanı
         # yeniden sormaz; aynı politika altında fark çıkmaz.
