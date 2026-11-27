@@ -461,7 +461,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         out_path.write_text(
             render_timeline_html(model, title=args.title), encoding="utf-8"
         )
-    except OSError as exc:
+    except (OSError, UnicodeEncodeError) as exc:
+        # UnicodeEncodeError (ValueError alt sınıfı): argv'den gelen geçersiz
+        # UTF-8 baytları ham traceback yerine anlaşılır hataya insin
+        # (attack_graph ile aynı kapanış).
         print(f"timeline: {exc}", file=sys.stderr)
         return 2
     print(
