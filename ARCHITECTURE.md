@@ -701,6 +701,67 @@ bulguları manifestte zaten raporlanır).
 
 ---
 
+### 10.3 Karar kaydı — Policy Studio yerel stdlib sunucusu (2026-11-27)
+
+**Karar:** `ui/studio.py` kaydedilmiş oturum üzerinde anlık politika
+önizlemesi çalıştırır (`python -m ui.studio <events.jsonl> [--policy YOL |
+--manifest YOL] [--allowlist ...] [--workspace ...] [--port N]
+[--no-browser]`): 127.0.0.1'de stdlib `ThreadingHTTPServer`; tarayıcıdaki
+YAML editöründen her değişiklikte `POST /preview` gelir, sunucu taslağı saf
+`evaluate_draft` çekirdeğiyle (`yaml.safe_load` → sözlük → `load_policy(dict)`
+→ `replay(events, policy, shell_allowlist=...)`) yeniden değerlendirir ve
+karar farkını `proxy.replay --json` alan sözleşmesiyle birebir aynı JSON
+olarak döndürür. Başlangıç taslağı `--policy` dosyadan veya `--manifest`
+üzerinden `inspector.suggest.render_policy_yaml` ile yüklenir (ikisi
+birlikte verilemez); hiçbiri yoksa geçerli bir deny-all taslağı başlar.
+Çıkış sözleşmesi kardeşleriyle aynı: 2 = yükleme hatası (bozuk zincir,
+okunamayan girdi, çakışan bayraklar — sunucu başlamaz).
+
+**Güvenlik tasarımı (yerel sunucu güvenlik aracına ağ yüzeyi açmaz):**
+(1) `load_policy(str)` dizgiyi DOSYA YOLU sanır — editör metni asla dizgi
+olarak geçmez, `yaml.safe_load` + `isinstance(dict)` + `load_policy(dict)`
+borusu kullanılır; (2) gövde sınırı 1 MiB (413); (3) DNS rebinding: yalnız
+127.0.0.1 bind + her istekte (GET dahil) `Host` doğrulaması — yeniden
+bağlanan alan adı token'lı sayfayı okuyamaz; (4) CSRF/no-cors POST:
+`Content-Type: application/json` zorunlu (415) + `X-Studio-Token` özel
+başlığı (CORS ön-uçuşu da tetikler; sunucu CORS izni vermez) + token TEK
+KULLANIMLIK (kilit altında rotasyon; token kapısını geçen yanıtlar yeni
+token taşır, eskisi 403 — kapı öncesi reddedilen istekler token taşımaz);
+(5) uç nokta kümesi kapalı (`/`, `/preview`), istekten dosya yolu asla
+alınmaz, sunucu diske yazmaz — taslak kopyalaması istemci tarafında;
+(6) XSS: başlangıç politikası gömülü JSON'da `\uXXXX` kaçışlarıyla, fark ve
+hata dizgileri DOM'da yalnız `textContent` ile; sayfa CSP nonce'lu
+(`default-src 'none'`), `nosniff`, `no-store`. Hatalar değer olarak
+döner (`PreviewError`): hata iletisi kullanıcıya taşınır, sessiz izin yok.
+
+**Gerekçe:** §10.3 spesifikasyonu ("YAML editörü + anlık önizleme") ancak
+etkileşimli bir yerel sunucuyla karşılanır; replay ve suggest zaten saf ve
+bellek-içi olduğundan HTTP kabuğu ince kalır ve tamamen test edilebilir
+(`make_server` iş parçacığında koşar, kapılar http.client sondalarıyla
+doğrulanır). "Aynı oturum + aynı politika = sıfır fark" değişmezi studio
+üzerinden de testle sabitlenmiştir (Studio ⇄ `proxy.replay` paritesi).
+Bilinçli bedel: timeline/attack-graph'ın "JS kapalıyken çalışır" özelliği
+yoktur — bu araç tanımı gereği etkileşimlidir; çoklu sekme desteklenmez
+(tek kullanımlık token ilk POST'ta döner, ikinci sekme 403 alır — tek
+kullanıcılı yerel araç için kabul).
+
+**Reddedilen alternatifler:** statik diff raporu (sıfır ağ yüzeyi ama
+"anlık" yok — §10.3 karşılanmaz, kullanıcı tarafından reddedildi);
+FastAPI/Flask (yeni üçüncü parti bağımlılık — bağımlılık disiplini ihlali);
+oturum-başı sabit token (yakalanırsa süresiz yaşardı — tek kullanımlık
+rotasyon seçildi); sayfa içi düzenlenebilir allowlist alanı (kayıt
+paritesini bulanıklaştırır — CLI bayrağı + salt-okunur görüntü); canlı
+proxy onay kuyruğu entegrasyonu (kapsamış şişer — Studio salt kaydedilmiş
+oturum önizleyicisidir).
+
+**Katman kuralı genişletmesi:** `ui/` görüntüleyici kuralı studio için
+önizleyici-tüketici olarak genişletildi: `ui/studio.py` → `core` +
+`proxy.events` + `proxy.replay` + `inspector.suggest` (kendi politika/karar
+mantığı yoktur; kararı yalnız mevcut saf motorlar üretir). GEMINI.md §4
+buna göre güncellendi.
+
+---
+
 ## 11. Depo yapısı
 
 ```

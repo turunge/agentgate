@@ -26,14 +26,14 @@ Veri modeli: [`docs/data-model.md`](docs/data-model.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 341 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 377 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
 | Faz 3: interaktif insan onayı akışı — `approve` → `cli` kanalı, `approval` olayı, replay determinizmi | ✅ |
 | V3 son teslimatı: `ui/timeline.py` — Session Timeline (statik HTML, zincir rozeti, onay/taint görünümü) | ✅ |
 | V4 Ölçüm/Benchmark: yerleşik 10 sunuculuk ground-truth korpusu (recall/precision), ASR önce/sonra, p50/p95 gecikme, determinizm | ✅ |
 | eBPF sensör (stretch — §5.4) | ⬜ |
 | V5 ilk dilim: `ui/attack_graph.py` — Attack Graph (statik SVG, taint/karar kenarları, kesikli engellenen kenar) | ✅ |
-| Policy Studio (V5 UI ürünü) | ⬜ |
+| V5 ikinci dilim: `ui/studio.py` — Policy Studio (yerel stdlib sunucu, anlık replay önizlemesi, tek kullanımlık token) | ✅ |
 
 ## Çalıştırma
 
@@ -83,6 +83,7 @@ policies/*.yaml
 ui/
   timeline.py     # oturum → statik timeline HTML (python -m ui.timeline)
   attack_graph.py # oturum → statik saldırı grafiği SVG (python -m ui.attack_graph)
+  studio.py       # yerel sunucu: politika düzenleme + anlık replay önizlemesi
 ```
 
 ## Proxy'yi çalıştırma
@@ -259,6 +260,37 @@ sözleşmesi). Güvenilmeyen dizgiler SVG'de varlık kaçışlarıyla, gömülü
 JSON'da unicode kaçışlarıyla taşınır — XSS yüzeyi yok. Determinizm: aynı
 olay listesi bayt-birebir aynı HTML'i üretir.
 
+## Policy Studio
+
+```bash
+# Kaydedilmiş oturum üzerinde anlık politika önizlemesi (yerel sunucu)
+.venv/bin/python -m ui.studio events/session.jsonl \
+  --policy policies/coding-agent.yaml --allowlist git,ls --workspace /ws
+# --manifest manifests/sunucu.json: taslak inspector önerisinden başlar
+# çıktı: http://127.0.0.1:<port>/ — tarayıcıda açılır (--no-browser ile açılmaz)
+```
+
+Tarayıcıda YAML taslağını düzenle; her değişiklikten kısa bir süre sonra
+taslak kaydedilmiş oturuma karşı `replay` ile yeniden değerlendirilir ve
+karar farkları tabloda görünür ("şu an ne olurdu"). Fark alanları
+(`total_calls`/`changes`/`diffs`) `proxy.replay --json` sözleşmesiyle
+aynıdır; "aynı oturum + aynı politika = sıfır fark" studio üzerinden de
+doğrulanır. `--allowlist` kayıt anındaki kabuk allowlist'ini verir
+(oturumda saklanmaz — replay paritesi).
+
+Güvenlik: sunucu yalnız 127.0.0.1'de dinler; her istekte `Host`
+doğrulaması (DNS rebinding kapanışı), POST'ta
+`Content-Type: application/json` + **tek kullanımlık** `X-Studio-Token`
+(CSRF/no-cors kapanışı — token kapısını geçen yanıtlar yeni token taşır,
+eski token 403 alır) ve 1 MiB gövde sınırı. Editör metni `yaml.safe_load`
+ile sözlüğe çevrilip
+`load_policy(dict)` ile yüklenir (dizgiyi dosya yolu sanma tuzağı kapalı);
+hatalı taslak kullanıcıya hata iletisi olarak döner (fail-closed). Sunucu
+diske yazmaz, dosya yolu asla HTTP isteğinden alınmaz — taslağı "kopyala"
+ile alıp dosyaya kendin kaydedersin. Katman: `ui/studio.py` salt
+önizleyici tüketicidir (`core`, `proxy.events`, `proxy.replay`,
+`inspector.suggest`); canlı proxy onay kuyruğu kapsam dışıdır.
+
 ## Ölçüm / Benchmark (V4)
 
 `python -m benchmarks {latency,determinism,asr,inspect}` — tam koşumlar
@@ -318,9 +350,8 @@ Altyapı gürültüsü (mount/keşif) ayrı raporlanır, precision'a sayılmaz.
 
 ## Sıradaki adım
 
-**V5 kalanı:** policy studio (manifest → politika taslağı düzenleme +
-kaydedilmiş oturum üzerinde anlık "şu an ne olurdu" replay önizlemesi),
-README + blog yazısı + demo videosu. eBPF sensör stretch'te kalır (§5.4).
+**V5 kalanı:** README + blog yazısı + demo videosu (iletişim
+teslimatları). eBPF sensör stretch'te kalır (§5.4).
 
 ## Etik
 

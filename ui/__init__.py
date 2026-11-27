@@ -1,5 +1,7 @@
-"""Oturum görüntüleyicileri: Session Timeline + Attack Graph (statik HTML).
+"""Oturum görüntüleyicileri: Timeline + Attack Graph (statik HTML) ve
+Policy Studio (yerel sunucu, anlık replay önizlemesi).
 
-Katman kuralı: ui/ salt görüntüleyicidir — core şemalarını ve
-proxy.events zincir doğrulayıcısını kullanır; iş mantığı içermez.
+Katman kuralı: ui/ salt görüntüleyici/önizleyicidir — core şemalarını,
+proxy.events zincir doğrulayıcısını (ve studio için proxy.replay +
+inspector.suggest saf motorlarını) kullanır; iş mantığı içermez.
 """
