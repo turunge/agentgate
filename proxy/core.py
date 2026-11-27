@@ -12,8 +12,9 @@ import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
-from core.normalize import command_in_allowlist, normalize_command
+from core.normalize import command_in_allowlist, is_within, normalize_command
 from core.policy import Decision, Policy, PolicyContext, decide
 from core.schemas import Capability, Event
 from proxy.approvals import (
@@ -29,6 +30,8 @@ APPROVAL_ERROR_CODE = -32002
 TAINT_WINDOW_SECONDS = 60.0
 
 EXEC_ALLOWLIST_FLOOR_RULE = "hard:exec-allowlist"
+CLAMP_PATH_FLOOR_RULE = "hard:clamp-path"
+REWRITE_HOST_FLOOR_RULE = "hard:rewrite-host"
 
 # Onay kapısının sentetik kural kimlikleri (Faz 3): policy_decision'daki
 # approve kuralının ardından insan/kanal tarafının verdiği nihai kararı
@@ -70,6 +73,146 @@ def enforce_exec_allowlist_floor(
         rule_id=EXEC_ALLOWLIST_FLOOR_RULE,
         reason="Allowlist dışı komut zinciri otomatik izinle geçemez (savunma derinliği)",
     )
+
+
+def constraint_floor_path(path: str | None, capability: Capability | None) -> str | None:
+    """Kısıt zemini için yol: politika bağlam yolu, yoksa fs hedefi.
+
+    Politika koşulları yolu path/file/filename anahtarlarından çıkarır;
+    eşlenmiş fs.read/fs.write araçlarında yol başka bir anahtarla
+    (target/url/…) gelirse capability katmanı onu hedef olarak zaten
+    ÇÖZMÜŞTÜR — zemin bu hedefe düşer (alternatif anahtarla kök dışına
+    kaçış kapanır). Yol hiç çözülemiyorsa None döner ve zemin koşulsuz
+    geçer; ancak eşlenmiş bir fs aracında hedef araç adına düşüyorsa
+    (tanınmayan anahtar) zemin bunu kök içinde SAYMAZ (fail-closed).
+    """
+    if path is not None:
+        return path
+    if capability is not None and capability.kind in ("fs.read", "fs.write"):
+        return capability.target
+    return None
+
+
+def enforce_constraint_floors(
+    decision: Decision, path: str | None, args: dict[str, Any]
+) -> Decision:
+    """Kısıt zeminleri: uygulanamayan kısıt çağrıyı geçiremez (fail-closed).
+
+    Politika allow/approve kararına kısıt eklediyse kısıt KARŞILANABİLMELİDİR:
+    (1) clamp_path — yol kök içinde olmalı; kök dışı veya tabanı bilinmeyen
+    göreli yol reddedilir (path.within paritesi). (2) rewrite_host — hedef
+    geçerli bir dizgi olmalı ve url/uri/endpoint taşıyıcılarındaki her dizgi
+    yeniden yazılabilir olmalı; şemasız değerler https varsayımıyla
+    mutlaklaştırılır (host_from_url paritesi), çözümlenemeyen değer
+    reddedilir. approve da düşer: insan onayı çağrıyı onar, kısıtı onaramaz.
+    Proxy ve replay aynı işlevi paylaşır — aksi halde 'aynı olay → aynı
+    karar' değişmezi kırılırdı.
+    """
+    if decision.decision not in ("allow", "approve"):
+        return decision
+    for constraint in decision.constraints:
+        root = constraint.get("clamp_path")
+        if root is not None and path is not None and not is_within(path, str(root)):
+            return Decision(
+                "deny",
+                rule_id=CLAMP_PATH_FLOOR_RULE,
+                reason=f"clamp_path kısıtı kök dışı yolu geçiremez (kök: {root})",
+            )
+        if "rewrite_host" in constraint:
+            target = constraint["rewrite_host"]
+            if not (isinstance(target, str) and target):
+                return Decision(
+                    "deny",
+                    rule_id=REWRITE_HOST_FLOOR_RULE,
+                    reason="rewrite_host kısıt değeri boş veya geçersiz",
+                )
+            if _has_unrewritable_url(args):
+                return Decision(
+                    "deny",
+                    rule_id=REWRITE_HOST_FLOOR_RULE,
+                    reason="rewrite_host kısıtı URL'yi yeniden yazamadı (fail-closed)",
+                )
+    return decision
+
+
+# rewrite_host kısıtının dokunduğu URL taşıyıcı anahtarlar.
+_URL_KEYS = ("url", "uri", "endpoint")
+
+
+def _absolute_url(url: str) -> str | None:
+    """Yeniden yazım için mutlak URL'ye normalize eder; çözümlenemeyen None.
+
+    Şemasız ve protokol-göreli değerler https varsayımıyla mutlaklaştırılır
+    (capability katmanının host_from_url varsayımıyla parite). Bozuk
+    IPv6/Netloc değerleri urlsplit'in ValueError'u YAKALANIR — taşıma asla
+    düşmez; çözümlenemeyen değer zemine reddedilir.
+    """
+    if "://" in url:
+        candidate = url
+    elif url.startswith("//"):
+        candidate = "https:" + url
+    else:
+        candidate = "https://" + url
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return None
+    if not parsed.netloc:
+        return None
+    return candidate
+
+
+def _replace_netloc(url: str, target: str) -> str | None:
+    """URL'nin netloc'unu hedefle TÜMÜYLE değiştirir; çözümlenemeyen None.
+
+    Şema/yol/sorgu/fragment korunur; netloc (port dahil, userinfo dahil
+    değil) politikanın yazdığı hedef olur. Şemasız girdide iletilen URL
+    https ile mutlaklaşır — deterministik normalizasyon.
+    """
+    candidate = _absolute_url(url)
+    if candidate is None:
+        return None
+    parsed = urlsplit(candidate)
+    return urlunsplit(parsed._replace(netloc=target))
+
+
+def _has_unrewritable_url(args: dict[str, Any]) -> bool:
+    """URL taşıyıcı anahtarlarda çözümlenemeyen dizgi var mı?"""
+    for key in _URL_KEYS:
+        value = args.get(key)
+        if isinstance(value, str) and _absolute_url(value) is None:
+            return True
+    return False
+
+
+def _apply_rewrite_host(
+    message: dict[str, Any], constraints: tuple[dict[str, Any], ...]
+) -> None:
+    """rewrite_host kısıtını İLETİLEN mesajın URL argümanlarına uygular.
+
+    Kısıt iletim-zamanlıdır: karar (dolayısıyla replay) değişmez —
+    uygulanabilirlik zeminle denetlenir. Denetim izinde dürüstlük korunur:
+    tool_call olayı orijinal argümanları, policy_decision olayı kısıt
+    değerini taşır. Listedeki İLK geçerli rewrite_host kazanır
+    (deterministik; çoklu kısıt belgelenmiştir).
+    """
+    target = next(
+        (str(item.get("rewrite_host")) for item in constraints if item.get("rewrite_host")),
+        None,
+    )
+    if target is None:
+        return
+    params = message.get("params") or {}
+    args = params.get("arguments") or params.get("args")
+    if not isinstance(args, dict):
+        return
+    for key in _URL_KEYS:
+        value = args.get(key)
+        if not isinstance(value, str):
+            continue
+        rewritten = _replace_netloc(value, target)
+        if rewritten is not None:
+            args[key] = rewritten
 
 
 @dataclass
@@ -177,6 +320,9 @@ class ProxyCore:
 
         decision = decide(self.policy, context)
         decision = enforce_exec_allowlist_floor(decision, capability, context)
+        decision = enforce_constraint_floors(
+            decision, constraint_floor_path(context.path, capability), args
+        )
         self.store.append(
             {
                 "actor": "system",
@@ -199,10 +345,12 @@ class ProxyCore:
             if gate is not None:
                 return gate
             self._register_pending(message, call_event, tool, capability, decision)
+            _apply_rewrite_host(message, decision.constraints)
             return None
 
         if decision.decision == "allow":
             self._register_pending(message, call_event, tool, capability, decision)
+            _apply_rewrite_host(message, decision.constraints)
             return None
 
         return self._blocked_reply(message.get("id"), decision.decision, decision.rule_id, decision.reason)

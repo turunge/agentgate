@@ -27,7 +27,8 @@ Teknik blog + 2 dk demo: [`docs/blog.md`](docs/blog.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 378 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 391 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| Kısıt sözleşmesi kapanışı: `clamp_path` zemini (`hard:clamp-path`, replay pariteli) + `rewrite_host` uygulanabilirlik zemini ve iletim-zamanlı URL yeniden yazımı — sessiz fail-open kapatıldı | ✅ |
 | Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
 | Faz 3: interaktif insan onayı akışı — `approve` → `cli` kanalı, `approval` olayı, replay determinizmi | ✅ |
 | V3 son teslimatı: `ui/timeline.py` — Session Timeline (statik HTML, zincir rozeti, onay/taint görünümü) | ✅ |
@@ -117,6 +118,24 @@ yalnızca `cli` uyguludur (`ui` Faz 5'te, istenmeyen kanal fail-closed
 reddedilir). Replay insanı yeniden sormaz: kayıtlı `approval` olayının
 `outcome`'u iki tarafta da uygulanır — "aynı oturum + aynı politika =
 sıfır fark".
+
+**Kısıtlar (`constrain`):** kısıt kuralları yetki vermez, kazanan
+`allow`/`approve` kararına kısıt ekler — ve kısıt KARŞILANAMADIĞINDA çağrı
+reddedilir (fail-closed; replay aynı zeminleri uygular). `redact_patterns`
+araç çıktısındaki eşleşen dizgileri maskeler. `clamp_path` yolun kök
+içinde olmasını zorunlu kılar: kök dışı, tabanı bilinmeyen göreli veya
+tanınmayan anahtardan gelen DOĞRULANAMAYAN yol `hard:clamp-path` ile
+reddedilir — eşlenmiş `fs.read`/`fs.write` araçlarında yol alternatif
+anahtarlardan (`target`/`url`) gelse bile capability hedefinden denetlenir;
+insan onayı bile kısıtı karşılamaz. `rewrite_host` iletilen çağrının
+`url`/`uri`/`endpoint` argümanlarındaki netloc'u (port dahil, userinfo
+atılır) politikadaki hedefle yeniden yazar; şemasız ve protokol-göreli
+değerler `https` varsayımıyla mutlaklaştırılır, çözümlenemeyen veya boş
+hedefli değer `hard:rewrite-host` ile reddedilir — kısıt kayıtlı ama
+uygulanmamış çağrı kalmaz. Denetim izinde `tool_call` olayı orijinal
+argümanları, `policy_decision` olayı kısıt değerini taşır. Not: kapanış
+öncesi kaydedilmiş clamp'li oturumlar aynı politika altında gerçek fark
+üretir — fark kod değişikliğindendir.
 
 ## Inspector
 

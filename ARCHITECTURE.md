@@ -501,6 +501,69 @@ insan kararı ayrı olay türünde — şema zaten öyle); replay'de eski
 `approve`'u kayıtsız `deny`'ye çözümlemek (aynı politika her zaman fark
 üretir, determinizm sözleşmesi kırılır).
 
+### 6.4 Karar kaydı — kısıt sözleşmesi kapanışı: clamp_path ve rewrite_host zeminleri (2026-11-28)
+
+**Karar:** `RuleAction`'ın söz verdiği üç kısıtın tamamı artık uygulanır
+ve uygulanamayan kısıt çağrıyı GEÇİREMEZ. (1) `clamp_path` zemini
+(`enforce_constraint_floors`, `hard:clamp-path`): kazanan
+`allow`/`approve` kararına `clamp_path` kısıtı eklenmişse yol `is_within`
+ile kök içinde olmalıdır. Zeminin yolu `constraint_floor_path` çözer:
+politika bağlam yolu (`path`/`file`/`filename`); yoksa eşlenmiş
+`fs.read`/`fs.write` çağrısında capability hedefi — alternatif
+anahtarlarla (`target`/`url`) gelen kök dışı yol da yakalanır, tanınmayan
+anahtardan gelen yol DOĞRULANAMAZ sayılır. Göreli yolun kök içinde
+sayılmaması `path.within` koşul paritesidir (taban bilinmediği için
+fail-closed). (2) `rewrite_host` uygulanabilirlik zemini
+(`hard:rewrite-host`) + iletim: hedef boş/geçersiz dizgiyse veya
+`url`/`uri`/`endpoint` taşıyıcılarından bir dizgi yeniden yazılamıyorsa
+çağrı reddedilir; şemasız ve protokol-göreli değerler `https` varsayımıyla
+mutlaklaştırılır (`host_from_url` paritesi) ve netloc (port dahil,
+userinfo atılır) hedefle tümüyle değiştirilir. `urlsplit`'in ValueError'u
+yakalanır — bozuk URL taşımayı düşüremez. Her iki zeminde de **approve
+düşer**: insan onayı çağrıyı onar, kısıtı onaramaz (exec-allowlist
+zemininin aksine bilinçli fark: o zemin politikanın aşırı izin verme
+eğilimine karşı insan kapısını açık bırakır, bu zeminler kısıtın
+karşılanamazlığına karşı kapıyı da kapatır). Zeminler proxy ve replay'de
+aynı sırayla uygulanır (`enforce_exec_allowlist_floor`'dan sonra) —
+"aynı olay → aynı karar" değişmezi aynı kod içinde korunur. Denetim
+dürüstlüğü: `tool_call` olayı orijinal argümanları, `policy_decision`
+olayı kısıt değerini taşır; zemin nedeninde kök değeri yazılır.
+
+**Gerekçe:** şema üç kısıt söz veriyordu (`core/schemas.py` RuleAction)
+ama proxy yalnız `redact_patterns` uyguluyordu — kısıt karar olayına
+yazılır, çağrı kısıtsız iletilirdi: sessiz fail-open, değişmez #1 ihlali
+(bağımsız bulgu). İlk uygulamanın bağımsız denetimi (2026-11-28) dört ek
+kusur buldu ve hepsi bu kayda işlendi: bozuk URL'de `urlsplit`
+ValueError'unun taşımayı düşürmesi; şemasız URL'nin yeniden yazımdan
+kaçması (kapanan fail-open'in aynısı); alternatif anahtarlı yolların
+clamp'ten kaçması (capability hedefi zaten çözülüyordu); boş
+`rewrite_host` değerinin sessizce uygulanmaması.
+
+**Komşu düzeltme (aynı denetimden, bu değişikliğe bağlı):**
+`host_from_url` protokol-göreli (`//host/...`) girdide `https:////host`
+üretip boş netlocla Capability doğrulamasını düşürüyordu — yeniden yazım
+normalizasyonu bu yola dokunduğu için aynı `https:` önek kuralıyla
+düzeltildi ve regresyon testine alındı.
+
+**Reddedilen alternatifler:** kök dışı yolu sessizce köke yeniden yazmak
+(aracı farklı bir dosyaya dokundurur — öngörülemez, denetim izi belirsiz);
+approve kararını zeminden muaf tutmak (fail-open'i onay üzerinden yeniden
+açar); şemasız URL'yi oldularak iletmek (kısıt kayıtlı ama uygulanmamış
+kalırdı); uygulanmayan kısıtları yükleme zamanında reddetmek (DSL
+alanlarını ölü bırakır — uygulama yerine yasak); `rewrite_host`'a şema
+kısıtı (yalnız http/https — s3 vb. araç URL'lerini bilinçli olarak yeniden
+yazar, politika `when` ile kapsamı zaten sınırlar).
+
+**Bilinen sınırlar:** `RuleAction.rewrite_host` şemada min_length
+taşımaz — boş değer zeminden reddedilir ama yüklemesinde geçer (şema
+sıkılaştırması ayrı onay ister); geçersiz hedef dizgisi (ör. `::1`) bozuk
+URL olarak İLETİLİR — araç hatası görünür şekilde patlar (fail-visible);
+zemin kararı düştüğünde kısıt değeri karar olayından düşer, yalnız neden
+dizgisinde kök taşınır (`hard:exec-allowlist` ile aynı şekil); kapanış
+öncesi kaydedilmiş clamp'li oturumlar aynı politika altında GERÇEK fark
+üretir — eski çalışma anı çağrıyı kısıtsız iletiyordu; determinizm
+sözleşmesi aynı kod içindir.
+
 ---
 
 ## 7. Taint / bilgi akışı — zor çekirdek
