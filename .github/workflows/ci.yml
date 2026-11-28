@@ -1,8 +1,10 @@
 # Sürekli doğrulama: her PR ve main push'unda tam paket.
 # Sade ve hızlı kalır: Docker testleri AGENTGATE_DOCKER_TESTS=1 kapısıyla
-# atlanır (yerleşik koşum ~10 sn); statik/mimari sözleşme kontrolleri
-# (politika dosyalarının JSON şema doğrulaması, şema örnekleri) paketin
-# içindedir — python -m pytest -q hepsini kapsar.
+# atlanır (koşum ~1 dk); statik/mimari sözleşme kontrolleri (politika
+# dosyalarının JSON şema doğrulaması, şema örnekleri) paketin içindedir —
+# python -m pytest -q hepsini kapsar. Kurulum kurulabilir paket değil,
+# README hızlı başlangıcıyla birebir (setuptools'un düz-yerleşim çoklu
+# paket keşfi reddediyor).
 name: CI
 
 on:
@@ -18,8 +20,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
       - name: Bağımlılıklar
-        run: pip install -e ".[dev]"
+        # Proje kurulabilir bir paket değil (depodan koşulur; pytest
+        # pythonpath içe aktarımları çözer) — README hızlı başlangıcıyla
+        # birebir kurulum.
+        run: pip install pydantic pyyaml jsonschema pytest
       - name: Test paketi
         run: python -m pytest -q
