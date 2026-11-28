@@ -1,0 +1,25 @@
+# Sürekli doğrulama: her PR ve main push'unda tam paket.
+# Sade ve hızlı kalır: Docker testleri AGENTGATE_DOCKER_TESTS=1 kapısıyla
+# atlanır (yerleşik koşum ~10 sn); statik/mimari sözleşme kontrolleri
+# (politika dosyalarının JSON şema doğrulaması, şema örnekleri) paketin
+# içindedir — python -m pytest -q hepsini kapsar.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Bağımlılıklar
+        run: pip install -e ".[dev]"
+      - name: Test paketi
+        run: python -m pytest -q
