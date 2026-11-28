@@ -24,6 +24,7 @@ from proxy.approvals import (
 )
 from proxy.capabilities import estimate_risk, resolve_capability
 from proxy.events import EventStore, canonical_json, new_ulid
+from proxy.provenance import SegmentRegistry, match_args
 
 DENY_ERROR_CODE = -32001
 APPROVAL_ERROR_CODE = -32002
@@ -286,6 +287,10 @@ class ProxyCore:
         self.approval_handler = approval_handler
         self.approval_timeout_seconds = approval_timeout_seconds
         self.tainted: set[str] = set()
+        # Katman B: enjekte segmentlerin bellek-içi kaydı (olayda yalnız
+        # özet yaşar); provenance salt denetim/görüntü verisidir — kararlar
+        # ve replay paritesi değişmez.
+        self._segments = SegmentRegistry()
         self._pending: dict[Any, _PendingCall] = {}
         self._calls: dict[str, deque[float]] = defaultdict(deque)
 
@@ -314,6 +319,9 @@ class ProxyCore:
                 "tool": tool,
                 "args": args,
                 "capability": capability.model_dump(),
+                "provenance": [
+                    ref.model_dump() for ref in match_args(args, self._segments.records)
+                ],
                 "risk": risk,
             }
         )
@@ -574,6 +582,14 @@ class ProxyCore:
         if pending.taints_session and "error" not in message:
             self.tainted.add(pending.taint_label)
             segment_id = new_ulid()
+            # Katman B: içeriğin kendisi yalnız burada, bellekte yaşar
+            # (olaya content_sha256 özeti yazılır — gizlilik sözleşmesi).
+            self._segments.add(
+                segment_id=segment_id,
+                trust=pending.taint_label,
+                source_ref=f"{pending.tool} çıktısı",
+                content=digest_source,
+            )
             self.store.append(
                 {
                     "actor": "tool",

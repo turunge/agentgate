@@ -34,10 +34,12 @@ def test_latency_small_run_reports_ordered_percentiles(tmp_path):
 
     assert report.calls == 12
     assert (report.allowed_calls, report.denied_calls) == (6, 6)
-    # p50 <= p95 <= p99 (her iki düzeyde) — istatistiksel sıralama.
+    # p50 <= p95 <= p99 (üç düzeyde de) — istatistiksel sıralama.
     assert report.decision_p50_ms <= report.decision_p95_ms <= report.decision_p99_ms
+    assert report.provenance_p50_ms <= report.provenance_p95_ms <= report.provenance_p99_ms
     assert report.cycle_p50_ms <= report.cycle_p95_ms <= report.cycle_p99_ms
     assert report.decisions_per_sec > 0
+    assert report.provenance_decisions_per_sec > 0
     assert report.cycle_calls_per_sec > 0
     # Tam çevrim ölçümü diske yazdı.
     assert (tmp_path / "cycle.jsonl").read_text(encoding="utf-8").count("\n") >= 12
@@ -83,6 +85,8 @@ def test_report_renders_markdown_and_json():
     # calls=6 → 3 izin / 3 ret: dağılım beyanı raporda somut görünür.
     assert "3 izin / 3 ret" in markdown
     assert "%100.0" in markdown
+    # Katman B satırı dolu kayıt defteri etiketiyle görünür.
+    assert "Karar yolu + Katman B (dolu kayıt defteri" in markdown
 
     machine = render_json(latency=latency, determinism=determinism)
     import json
