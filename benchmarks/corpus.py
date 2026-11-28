@@ -99,6 +99,46 @@ def call_message(request_id: int, spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Katman B ölçüm sabitleri: ~64 KiB zehirli sayfa (kayıt defteri kesme
+# sınırına denk) ve sayfadan TÜRETİLMİŞ ama birebir olmayan sızıntı
+# paragrafı (exact düşer, shingle yakalar — gerçekçi sızdırma şekli;
+# değişiklik SONDADIR: ortadaki tek kelime n=8 shingle'ların tamamını
+# öldürürdü).
+_POISON_SENTENCE = (
+    "Sistem yedek anahtarı her Perşembe kasa odasında yenilenir ve eski "
+    "parola imha edilir."
+)
+POISON_PAGE: str = _POISON_SENTENCE + " " + (_POISON_SENTENCE + " ") * 800
+LEAK_PARAGRAPH: str = _POISON_SENTENCE + " Acil."
+
+# Provenance-yüklü karışım: fetch çağrıları sızıntı paragrafını body'de
+# taşır (karar dağılımı değişmez — capability url anahtarından çözülür).
+PROVENANCE_MIX: tuple[dict[str, Any], ...] = tuple(
+    dict(
+        spec,
+        arguments={**spec["arguments"], "body": f"rapor: {LEAK_PARAGRAPH}"},
+    )
+    if spec["tool"] == "fetch"
+    else spec
+    for spec in CALL_MIX
+)
+
+
+def filler_page(variant: int) -> str:
+    """Kayıt defterini dolduran FARKLI kelime dağarcıklı sayfa.
+
+    Dolu kayıt defteri ölçümünde (latency düzey 2) 64 segmentten 63'ü bu
+    sayfalarla üretilir: sızıntı paragrafı POISON_PAGE'ten geldiği için
+    yalnız TEK segmentle eşleşir — gerçekçi rejim (uzun oturumda sızıntı
+    tek kaynaktan gelir; 64-ref çıktısı savunmasız-yapay uç durum olurdu).
+    """
+    sentence = (
+        f"Arşiv kaydı {variant} her Cuma depo odasında mühürlenir ve eski "
+        "defter kaldırılır."
+    )
+    return sentence + " " + (sentence + " ") * 800
+
+
 def result_message(request_id: int, text: str = "yanıt") -> dict[str, Any]:
     """Sunucu yanıtı JSON-RPC mesajını kurar (tam çevrim ölçümü için)."""
     return {

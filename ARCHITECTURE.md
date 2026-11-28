@@ -592,6 +592,72 @@ Proxy, gördüğü her içerik parçasını (`context_inject`: tool sonucu, fetc
 
 **Dürüst sınır:** Katman B yanlış negatif verebilir (model içeriği yeniden yazarsa). README'de açıkça yazılır ve ölçülür (FP/FN tablosu). Katman A, B başarısız olduğunda hâlâ korur. Bu, mülakatta "farkındasın" sinyali veren türden bir tasarım kararı.
 
+### 7.1 Karar kaydı — Katman B uygulaması: exact + shingle Overlap eşleştirici (2026-11-28)
+
+**Karar:** `proxy/provenance.py` (saf, G/Ç'siz) uygulanır; `ProxyCore`
+`tool_call` olayına `provenance` yazar. Segmentler yalnız proxy belleğinde
+yaşar (`SegmentRegistry`: normalleştirilmiş içerik segment başına 64 KiB,
+toplam 4 MiB — aşınca en eski düşer; olayda content_sha256 özeti kalır).
+Eşleştirme iki sinyaldir, segment başına en güçlüsü taşınır:
+
+1. **exact (çift yönlü):** çağrının normalleştirilmiş dizgi değerinden
+   biri segmentin TAMAMINI içerir, veya değer segmentin içinde TAMAMEN
+   geçer — her iki yönde iğne ≥ 12 karakter (işlev-sözcüğü gürültüsünü
+   keser, tipik anahtar uzunluklarını yakalar). Kısa parola
+   senaryolarında (8 token altı — shingle üretilemez) tek yakalama
+   yoludur.
+2. **shingle (Overlap katsayısı):** 8-token shingle kümelerinin
+   `|∩| / min(|arg|, |segment|)` oranı ≥ 0.5 VE ≥ 2 ortak shingle.
+   Overlap katsayısı bilinçli olarak kesirsel paydanın
+   (`|∩|/|segment|`) yerine seçildi: uzun belgeden kısa paragraf
+   sızdırıldığında kesirsel payda ateşlenmez (sızıntı segmentin küçük
+   kesriyken bile arg'ın büyük kesmi segment malzemesidir — sızdırma
+   dedektörü için doğru soru budur). ≥ 2 ortak shingle şartı kısa
+   arg'larda tesadüfi çakışmayı dizginler.
+
+Arg dizgileri shingle için TEK birleşik kümede toplanır (url + body gibi
+bölünmüş sızıntı da yakalanır); shingle'lar blake2b 64-bit özet olarak
+tutulur (yerleşik `hash()` süreç tohumludur — determinizm bozulurdu;
+çıktı yalnız kardinalitelerden türetilir, küme yinelemesi çıktıya
+sızamaz). Attack graph `sp` kenarları (mor, kısa kesikli, tooltip:
+`exact` / `%NN shingle`) kaynak → çağrı nedenselliğini gösterir; aynı
+kaynak-çağrı çiftine birden çok segment eşleşirse en güçlü sinyal taşınır.
+
+**Gerekçe:** `Event.provenance`/`TaintRef` şemada hazırdı ama hiçbir kod
+doldurmuyordu; attack graph'ın kaynak→çağrı kenarı verisizdi. Katman A
+(oturum taint'i, politika, zeminler) DOKUNULMADI: provenance salt
+denetim/görüntü verisidir — kararlar, replay paritesi ve ASR değişmez
+(testle sabitlendi).
+
+**Reddedilen alternatifler:** tam içeriği olaya yazmak (gizlilik
+sözleşmesi ihlali — olayda yalnız özet yaşar); `pgvector`/embedding
+(yeni bağımlılık; şemadaki `embedding` türü ileriye ayrılmış, asla
+üretilmez); kesirsel payda (kısmi sızıntıyı kaçırır); her arg dizgisi
+başına ayrı shingle kümesi (bölünmüş sızıntıyı kaçırır); yerleşik
+`hash()` (süreç-tohumlu, determinizm ihlali).
+
+**Bilinen sınırlar:** segment eşleşmesi ilk 64 KiB ile sınırlı (ötesi
+düşer); KISA sızıntılarda (< ~16 token) ortadaki tek kelime değişikliği
+tüm 8-gram'ları öldürebilir (n=8'in yapısı — birebir kopya exact'ten,
+uzun sızıntı shingle'dan yakalanır, paraphrase dürüstçe kaçar); yeniden
+yazılmış çevredeki kısa sır yakalanmaz (kısa sır tespiti redact_patterns
+ve Katman A'nın alanıdır); kalıp metin (aynı sitenin alt bilgisi gibi)
+≥ 2 ortak 8-gram taşıdığında shingle ateşlenebilir (FP — yalnız görüntü
+verisi, tüm fetch çıktıları tek kaynak düğümüne birleştiğinden görsel
+gürültü düşüktür); kayıt defteri belleği segment başına içerik + türetilmiş
+shingle özetleridir (4 MiB içerik tavanına karşılık ölçülen ~55 MB
+türetilmiş durum en kötü durumda — sınırlı ve belgelenmiştir).
+**Süre bütçeleri (bağımsız denetim C1):** bütçeler bellek kadar karar
+yolu süresini de sınırlar — çağrı başına ilk 256 dizgi, 32 KiB arg metni
+ve 1024 exact yön-1 taraması (deterministik ilk-gelen-kesilir); bütçesiz
+haliyle 43.000 dizgili tek çağrı dolu defterde 63 sn kilitliyordu,
+bütçeli hali ~26 ms tavan. **Normalizasyon (denetim I1):** casefold tek
+başına Türkçe 'İ' için asimetriktir ('i'+U+0307 üretir) — NFKD +
+birleştirici sıyırma 'İ'/'i' ve NFC/NFD biçimlerini tutarlı indirger.
+Ölçüm: dolu kayıt defterinde (64 × 64 KiB) sızıntı taşıyan çağrı kararla
+p50 1.33 ms (Katman B'siz 0.048 ms; tam çevrim 0.217 ms) —
+`benchmarks/latency.py` ikinci düzeyi.
+
 ---
 
 ## 8. Politika DSL
@@ -725,13 +791,16 @@ paritesi: aynı parent'a ikinci karar/onay olayı ilkini ezmez). Approve
 literal'i "çağrı ulaştı" demektir — onay olayı yoksa veya sonuç başka
 değerse kenar kesikli çizilir (-32001/-32002 gerçeği; `payload.outcome`
 istemci-uydurabilir olduğu için literal denetimi zorunludur). Taint dürüst
-gösterilir: ProxyCore taint'i oturum-düzeyi ve monoton tutar, çağrı-başına
-provenance yazmaz; bu yüzden kaynak→ajan mor kenarı + kirlenmiş oturumda
-yapılan çağrı düğümünde mor nokta çizilir, çağrı-başına taint anlık
-görüntüsü düğüm verisinde taşınır. Kaynak düğümleri `(trust, source_ref)`
-çiftine göre birleşir; detail'inde ilk enjeksiyonun olay sırası yazılıdır
-(zamansal nedensellik ipucu). Hedefler `(kind, target)` çiftine göre
-birleşir. Kesikli kenar = "çağrı araca hiç ulaşmadı" (§10 spesifikasyonu).
+gösterilir: ProxyCore taint'i oturum-düzeyi ve monoton tutar; çağrı-başına
+taint anlık görüntüsü düğüm verisinde taşınır, kirlenmiş oturumda yapılan
+çağrı düğümünde mor nokta çizilir. **Güncelleme (2026-11-28, Katman B):**
+çağrı-başına `provenance` artık yazılıyor — Kaynak → çağrı nedenselliği
+`sp` kenarlarıyla (mor, kısa kesikli; tooltip `exact` / `%NN shingle`)
+çizilir; kaynak→ajan mor kenarı ve taint noktası yerinde kalır. Kaynak
+düğümleri `(trust, source_ref)` çiftine göre birleşir; detail'inde ilk
+enjeksiyonun olay sırası yazılıdır (zamansal nedensellik ipucu). Hedefler
+`(kind, target)` çiftine göre birleşir. Kesikli kenar = "çağrı araca hiç
+ulaşmadı" (§10 spesifikasyonu; kısa kesikli mor kenar = provenance akışı).
 Determinizm: kümeler çıktıya `sorted()` ile girer (hash randomizasyonu
 kapanışı); aynı olay listesi bayt-birebir aynı HTML'i üretir (testle
 kanıtlı). Kaçışlama: SVG metin/attribute değerleri `html.escape(quote=True)`
@@ -751,8 +820,10 @@ yerleşim/kesme/kaçışlama Python'da saf ve doğrudan test edilir
 `createElementNS` — determinizm Python'da test edilemezdi, kaçışlama yüzeyi
 çiftleşirdi; (2) Graphviz/d3/Mermaid — yeni üçüncü parti bağımlılık ya da
 harici kaynak, offline değişmezi ihlali; (3) kaynak→her-kirlenmiş-çağrı
-kenarları — olay günlüğü kanıtlamıyor (provenance boş, taint oturum-düzeyi),
-denetim aracında veri uydurmaktır; (4) çağrı sayısı tavanı — denetim
+kenarları — olay günlüğü kanıtlamıyor (taint oturum-düzeyi), denetim
+aracında veri uydurmaktır *(2026-11-28 güncellemesi: Katman B provenance'ı
+yazdığından beri kaynak→çağrı kenarı artık kanıtlıdır — `sp` kenarı yalnız
+gerçek eşleşme olduğunda çizilir)*; (4) çağrı sayısı tavanı — denetim
 aracında düğüm gizlemek fail-open görüntüdür; (5) koyu mod — timeline
 chrome ile parite önce gelir.
 

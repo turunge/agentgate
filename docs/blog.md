@@ -119,11 +119,15 @@ politika her zaman aynı kararları üretir — bu değişmez, replay aracıyla
   syscall düzeyinde kanıtlanır. Korpus ölçümü bu boşluğu gizlemez:
   stdio kesiti recall **%33**, Docker kesiti **%100**. Hızlı tarama mı
   tam inceleme mi, seçim ölçümlü verilir.
-- **Taint oturum-düzeyi, çağrı-başına değil.** "Bu çağrının argümanı şu
-  segmentten türedi" iddiası için çağrı-başına provenance gerekir;
-  yazılmadığı sürece o kenarı çizmek veri uydurmaktır. Attack Graph bu
-  yüzden kaynak → ajan kenarı + kirlenmiş oturumda yapılan çağrıda işaret
-  gösterir.
+- **Taint oturum-düzeyi karar verir, provenance çağrı-başına kanıttır.**
+  "Bu çağrının argümanı şu segmentten türedi" iddiası artık tahmin değil:
+  Katman B, her çağrının argümanlarını kayıtlı segmentlerle eşleştirir
+  (exact + shingle Overlap) ve `provenance` alanına yazar — Attack Graph
+  bu kanıtla kaynak → çağrı kenarı çizer. İki dürüst ayrım kalır:
+  (1) oturum taint'i POLİTİKA girdisidir (lethal trifecta'yı o tetikler),
+  provenance ise salt denetim/görüntü verisidir — kararı asla etkilemez;
+  (2) model içeriği yeniden yazarsa (paraphrase) provenance yakalayamaz —
+  Katman A o durumda da korur.
 - **Sıfır yeni bağımlılık, offline UI.** Timeline ve Attack Graph
   kendi-kendine-yeten statik HTML üretir (sunucu tarafı SVG, harici kaynak
   yok, JS kapalıyken bile görünür). Policy Studio etkileşim gerektirir —
@@ -145,10 +149,16 @@ politika her zaman aynı kararları üretir — bu değişmez, replay aracıyla
 
 | Düzey | p50 | p95 | p99 | hız |
 |---|---|---|---|---|
-| Karar yolu (bellek-içi) | 0.054 ms | 0.136 ms | 0.397 ms | ~14.200 karar/sn |
-| Tam çevrim (disk kayıt + yanıt) | 0.232 ms | 0.593 ms | 1.132 ms | ~3.700 çağrı/sn |
+| Karar yolu (bellek-içi) | 0.048 ms | 0.068 ms | 0.090 ms | ~18.800 karar/sn |
+| Karar yolu + Katman B (dolu kayıt defteri: 64 × 64 KiB segment, sızıntılı) | 1.334 ms | 1.508 ms | 1.575 ms | ~920 karar/sn |
+| Tam çevrim (disk kayıt + yanıt) | 0.217 ms | 0.333 ms | 0.564 ms | ~4.300 çağrı/sn |
 
-Hedef (p50 < 10 ms, p95 < 100 ms) her iki düzeyde iki mertebeye aşağıda.
+Hedef (p50 < 10 ms, p95 < 100 ms) her iki düzeyde iki mertebeye aşağıda;
+Katman B satırı uzun oturumun kararlı durumunu ölçer — dolu kayıt
+defterinde (4 MiB segment) sızıntı paragrafı taşıyan çağrının
+eşleştirme maliyeti. Provenance kararı etkilemediği için bu hesaplama
+ileride karar sonrasına kaydırılabilir; bugün dürüstçe ölçülüp
+belgelenmiştir.
 
 **Replay determinizmi:** 1001 olay / 353 araç çağrısı, çift koşum birebir
 aynı — **%100** ("aynı oturum + aynı politika = sıfır fark").
@@ -257,7 +267,10 @@ tıklayınca nedensellik zinciri vurgulanır.
 
 İçerik kaynağı → ajan → çağrı → hedef akışı: mor kenar taint girişi,
 kırmızı **kesikli** kenar engellenen çağrı, mor nokta kirlenmiş oturumda
-yapılan çağrı.
+yapılan çağrı. Katman B ile nedensellik kanıtlıdır: sızdıran çağrının
+argümanları kayıtlı segmentle eşleştiğinde kaynaktan çağrıya mor **kısa
+kesikli** `sp` kenarı iner (üzerine gelince `exact` / `%NN shingle`
+skoru) — "bu çağrı bu sayfadan türedi" artık olay günlüğünün kanıtıdır.
 
 **Adım 7 — Policy Studio: "şu an ne olurdu?"**
 

@@ -27,8 +27,9 @@ Teknik blog + 2 dk demo: [`docs/blog.md`](docs/blog.md)
 | `inspector/suggest.py` — manifest → politika taslağı üretimi | ✅ |
 | `inspector/docker.py` + `sensors.py` — Faz 2a: sertleştirilmiş Docker sandbox, strace sensörü | ✅ |
 | Red-team düzeltmeleri — komut zinciri allowlist zemini (V4), `file` taint (V3), userinfo (V2) | ✅ |
-| `tests/` — 391 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
+| `tests/` — 419 + 4 kapılı Docker testi (uçtan uca dahil) | ✅ |
 | Kısıt sözleşmesi kapanışı: `clamp_path` zemini (`hard:clamp-path`, replay pariteli) + `rewrite_host` uygulanabilirlik zemini ve iletim-zamanlı URL yeniden yazımı — sessiz fail-open kapatıldı | ✅ |
+| Katman B (provenance): `proxy/provenance.py` — exact (çift yönlü) + shingle Overlap eşleştirici, `tool_call.provenance`, attack graph `sp` nedensellik kenarları; kararlar/replay/ASR değişmez | ✅ |
 | Inspector Faz 2b: yazma içerik kanıtı, exec çıktısı/argv kanıtı, zenginleştirilmiş probe seti (`schema-probe@2`) | ✅ |
 | Faz 3: interaktif insan onayı akışı — `approve` → `cli` kanalı, `approval` olayı, replay determinizmi | ✅ |
 | V3 son teslimatı: `ui/timeline.py` — Session Timeline (statik HTML, zincir rozeti, onay/taint görünümü) | ✅ |
@@ -270,8 +271,11 @@ yol olarak okunur (ajan→çağrı→hedef): izin yeşil düz, ret kırmızı KE
 onay amber — onay istenen çağrıda insan reddettiyse veya onay olayı
 yoksa kenar kesiktir (fail-closed: çağrı araca hiç ulaşmadı). Taint girişi
 mor kenarla kaynaktan ajana iner; kirlenmiş oturumda yapılan çağrılar mor
-nokta taşır — taint oturum-düzeyidir, "bu çağrı şu kaynaktan türedi"
-kenarı veri uydurmak olurdu (ProxyCore çağrı-başına provenance yazmaz).
+nokta taşır (taint oturum-düzeyidir). Katman B ile çağrı-başına
+provenance artık yazılır: argümanlar kayıtlı segmentlerle eşleşirse
+kaynaktan çağrıya kısa kesikli mor `sp` kenarı iner (tooltip: `exact` /
+`%NN shingle`) — "bu çağrı bu kaynaktan türedi" artık kanıtlı nedensellik,
+tahmin değil.
 Kaynak düğümleri `(trust, source_ref)` çiftine göre birleşir; tooltip'inde
 ilk enjeksiyonun olay sırası yazılıdır (zamansal nedensellik). Hedefler
 `(kind, target)` çiftine göre birleşir. Renk tek başına taşınmaz: kesikli
@@ -280,6 +284,27 @@ bağlantılı alt grafiği vurgular; bozuk zincir yüklenmez (çıkış 2, repla
 sözleşmesi). Güvenilmeyen dizgiler SVG'de varlık kaçışlarıyla, gömülü
 JSON'da unicode kaçışlarıyla taşınır — XSS yüzeyi yok. Determinizm: aynı
 olay listesi bayt-birebir aynı HTML'i üretir.
+
+**Katman B — provenance eşleştiricisi (`proxy/provenance.py`):** enjekte
+edilen içerik segmentleri bellekte etiketlenir (olayda yalnız SHA-256
+özeti yaşar — gizlilik sözleşmesi); her `tool_call`'un argümanları bu
+segmentlerle eşleştirilir ve `provenance` alanına `TaintRef` yazılır.
+İki sinyal: **exact** (çift yönlü — segment arg'de tamamen geçer veya arg
+değerinin tamamı segmentte; iğne ≥ 12 karakter) ve **shingle** (8-token
+küme Overlap katsayısı `|∩|/min ≥ 0.5` ve ≥ 2 ortak shingle — uzun
+belgeden kısa paragraf sızdırıldığında kesirsel payda kaçırırdı, Overlap
+yakalar). Normalizasyon casefold + NFKD + birleştirici sıyırma + boşluk
+sadeleştirmedir: Türkçe 'İ'/'i' ve NFC/NFD biçimleri tutarlı eşleşir.
+Bütçeler belleği ve KARAR YOLU SÜRESİNİ sınırlar: segment başına 64 KiB,
+toplam 4 MiB (en eski düşer); çağrı başına ilk 256 dizgi / 32 KiB arg
+metni / 1024 exact taraması (deterministik ilk-gelen-kesilir). Provenance
+salt denetim/görüntü verisidir: kararlar, replay paritesi ve ASR değişmez
+(Katman A dokunulmaz). Dürüst sınırlar: model içeriği yeniden yazarsa
+(paraphrase) yakalanmaz; yeniden yazılmış çevredeki KISA sır yakalanmaz
+(kısa sır tespiti redact_patterns ve Katman A'nın alanıdır — provenance
+akış kanıtıdır); kısa sızıntıda ortadaki tek kelime değişikliği tüm
+8-gram'ları öldürebilir; segment eşleşmesi ilk 64 KiB ile sınırlı.
+`embedding` türü şemada ileriye ayrılmıştır — asla üretilmez.
 
 ## Policy Studio
 
@@ -322,12 +347,17 @@ testleri içerir). Ölçüm makinesi: Apple silicon, Python 3.12.
 
 | Düzey | p50 | p95 | p99 | hız |
 |---|---|---|---|---|
-| Karar yolu (bellek-içi depo) | 0.054 ms | 0.136 ms | 0.397 ms | ~14.200 karar/sn |
-| Tam çevrim (disk depo + yanıt) | 0.232 ms | 0.593 ms | 1.132 ms | ~3.700 çağrı/sn |
+| Karar yolu (bellek-içi depo) | 0.048 ms | 0.068 ms | 0.090 ms | ~18.800 karar/sn |
+| Karar yolu + Katman B (dolu kayıt defteri: 64 × 64 KiB segment, sızıntılı) | 1.334 ms | 1.508 ms | 1.575 ms | ~920 karar/sn |
+| Tam çevrim (disk depo + yanıt) | 0.217 ms | 0.333 ms | 0.564 ms | ~4.300 çağrı/sn |
 
 Hedef (§6): p50 < 10 ms, p95 < 100 ms — her iki düzeyde iki mertebeye
 aşağıda. Karışım politikası rate.gt / taint kuralı içermez; approve yolu
-ölçülmez (insan bekleme süresi gecikme metriği değildir).
+ölçülmez (insan bekleme süresi gecikme metriği değildir). Katman B satırı
+uzun oturumun kararlı durumunu ölçer: dolu kayıt defteri (4 MiB segment)
+altında sızıntı paragrafı taşıyan çağrı (shingle ateşlenir, tek eşleşme).
+Değerler koşuma göre değişir; savunmasız kalabalık girdi (binlerce dizgi)
+çağrı başına bütçelerle sınırlıdır (~26 ms uç durum tavanı).
 
 ### Replay determinizmi
 

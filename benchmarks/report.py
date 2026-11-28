@@ -37,6 +37,9 @@ def render_markdown(
             f"| Karar yolu (bellek-içi depo) | {latency.decision_p50_ms:.3f} ms"
             f" | {latency.decision_p95_ms:.3f} ms | {latency.decision_p99_ms:.3f} ms"
             f" | {latency.decisions_per_sec:,.0f} karar/sn |",
+            f"| Karar yolu + Katman B (dolu kayıt defteri: 64 × 64 KiB segment, sızıntılı) | {latency.provenance_p50_ms:.3f} ms"
+            f" | {latency.provenance_p95_ms:.3f} ms | {latency.provenance_p99_ms:.3f} ms"
+            f" | {latency.provenance_decisions_per_sec:,.0f} karar/sn |",
             f"| Tam çevrim (disk depo + yanıt) | {latency.cycle_p50_ms:.3f} ms"
             f" | {latency.cycle_p95_ms:.3f} ms | {latency.cycle_p99_ms:.3f} ms"
             f" | {latency.cycle_calls_per_sec:,.0f} çağrı/sn |",

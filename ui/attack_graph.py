@@ -3,10 +3,12 @@ yeten statik HTML (gömülü SVG) render eder.
 
 Graf semantiği (ARCHITECTURE.md §10.2): içerik kaynağı → ajan → araç çağrısı
 → hedef düğümleri; engellenen kenar kesik çizgi. Taint gösterimi dürüsttür:
-ProxyCore taint'i oturum-düzeyi ve monoton tutar, çağrı-başına provenance
-yazmaz — bu yüzden kaynak → ajan kenarı + kirlenmiş oturumda yapılan çağrı
-düğümünde mor işaret çizilir; "bu çağrı şu kaynaktan türedi" kenarı veri
-uydurmak olurdu.
+ProxyCore taint'i oturum-düzeyi ve monoton tutar — kaynak → ajan mor kenarı
++ kirlenmiş oturumda yapılan çağrı düğümündeki mor işaret oturum-düzeyi
+kirlenmeyi taşır. Katman B (2026-11-28) ile çağrı-başına `provenance` yazılır:
+argümanların kayıtlı segmentlerle eşleşmesi kaynak → çağrı `sp` kenarı olarak
+çıkar (mor, kısa kesikli; tooltip exact / %NN shingle) — "bu çağrı bu kaynaktan
+türedi" artık olay günlüğünce kanıtlıdır, kenar yalnız gerçek eşleşmede çizilir.
 
 Karar/onay atfı `proxy/replay.py` sözleşmesini izler: aynı `parent_id`'ye
 düşen ikinci karar/onay olayı ilk kaydı EZMEZ (setdefault paritesi).
@@ -40,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
-from core.schemas import Event
+from core.schemas import Event, TaintRef
 from proxy.events import load_events, verify_chain
 
 
@@ -105,14 +107,15 @@ class GraphNode:
 
 @dataclass(frozen=True)
 class GraphEdge:
-    """Graf kenarı: taint girişi, çağrı kararı ya da hedef erişimi."""
+    """Graf kenarı: taint girişi, çağrı kararı, hedef erişimi veya provenance."""
 
     edge_id: str
     source: str
     target: str
-    kind: str                     # "taint" | "call" | "access"
+    kind: str                     # "taint" | "call" | "access" | "sp"
     decision: str | None = None
     blocked: bool | None = None   # None = bilinmiyor (karar yok)
+    label: str | None = None      # sp: eşleşme tooltip'i (exact / %NN shingle)
 
 
 @dataclass(frozen=True)
@@ -170,6 +173,7 @@ class _InjectView:
     seq: int
     trust: str
     source_ref: str
+    segment_id: str = ""  # provenance eşleşmelerinde kaynak düğüme bağlar
 
 
 @dataclass
@@ -200,10 +204,12 @@ def _inject_of(event: Event) -> _InjectView | None:
     if not (isinstance(trust, str) and trust):
         return None
     source_ref = segment.get("source_ref")
+    segment_id = segment.get("segment_id")
     return _InjectView(
         seq=event.seq,
         trust=trust,
         source_ref=source_ref if isinstance(source_ref, str) and source_ref else "?",
+        segment_id=segment_id if isinstance(segment_id, str) else "",
     )
 
 
@@ -302,12 +308,14 @@ def _attach_decisions_and_approvals(
 
 def _source_nodes_and_edges(
     injects: Sequence[_InjectView],
-) -> tuple[list[GraphNode], list[GraphEdge]]:
-    """Kaynak düğümleri + taint kenarları: (trust, source_ref) çiftine göre
-    birleşir; detail ilk enjeksiyonun olay sırasını taşır (zamansal
-    nedensellik ipucu)."""
+) -> tuple[list[GraphNode], list[GraphEdge], dict[str, str]]:
+    """Kaynak düğümleri + taint kenarları + segment→düğüm eşlemesi:
+    (trust, source_ref) çiftine göre birleşir; detail ilk enjeksiyonun olay
+    sırasını taşır (zamansal nedensellik ipucu). Eşleme, provenance
+    kenarlarının segment_id'sini birleşmiş kaynak düğüme bağlar."""
     index_by_key: dict[tuple[str, str], int] = {}
     specs: list[tuple[str, str, _SourceMeta]] = []
+    segment_to_node: dict[str, str] = {}
     for inject in injects:
         key = (inject.trust, inject.source_ref)
         index = index_by_key.get(key)
@@ -318,6 +326,8 @@ def _source_nodes_and_edges(
             )
         else:
             specs[index][2].count += 1
+        if inject.segment_id:
+            segment_to_node[inject.segment_id] = f"s{index_by_key[key]}"
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
     for index, (trust, source_ref, meta) in enumerate(specs):
@@ -338,7 +348,47 @@ def _source_nodes_and_edges(
         edges.append(
             GraphEdge(edge_id=f"sa:{node_id}", source=node_id, target="agent", kind="taint")
         )
-    return nodes, edges
+    return nodes, edges, segment_to_node
+
+
+def _provenance_label(ref: TaintRef) -> str:
+    """TaintRef'i tooltip metnine indirger: exact / %NN shingle."""
+    if ref.match == "exact":
+        return "kaynak → çağrı: exact (birebir)"
+    return f"kaynak → çağrı: %{round(ref.score * 100)} shingle"
+
+
+def _provenance_edges(
+    calls: Sequence[_CallView],
+    call_nodes: Sequence[GraphNode],
+    segment_to_node: dict[str, str],
+) -> list[GraphEdge]:
+    """Provenance kenarları (sp): kaynak → çağrı, Katman B eşleşmeleri.
+
+    Bir çağrı aynı kaynağa birden çok segmentten eşleşebiliyorsa EN GÜÇLÜ
+    sinyal taşınır (exact > shingle, sonra skor): deterministik seçim.
+    Bu oturumun enjeksiyonlarında olmayan segment_id sessizce atlanır
+    (elle kurulmuş akış — fail-safe).
+    """
+    best: dict[tuple[str, str], tuple[int, float, GraphEdge]] = {}
+    for view, node in zip(calls, call_nodes):
+        for ref in view.event.provenance:
+            source_id = segment_to_node.get(ref.segment_id)
+            if source_id is None:
+                continue
+            rank = (1 if ref.match == "exact" else 0, ref.score)
+            key = (source_id, node.node_id)
+            edge = GraphEdge(
+                edge_id=f"sp:{view.event.seq}:{source_id}",
+                source=source_id,
+                target=node.node_id,
+                kind="sp",
+                label=_provenance_label(ref),
+            )
+            current = best.get(key)
+            if current is None or rank > (current[0], current[1]):
+                best[key] = (*rank, edge)
+    return [entry[2] for entry in best.values()]
 
 
 def _call_and_target_nodes(
@@ -455,10 +505,15 @@ def build_attack_graph_model(events: Sequence[Event]) -> AttackGraphModel:
     ordered = sorted(events, key=lambda event: event.seq)
     calls, injects = _collect_calls_and_injects(ordered)
     _attach_decisions_and_approvals(ordered, calls)
-    source_nodes, source_edges = _source_nodes_and_edges(injects)
+    source_nodes, source_edges, segment_to_node = _source_nodes_and_edges(injects)
     call_nodes, executed_flags, target_index = _call_and_target_nodes(calls)
     targets = _target_nodes(target_index)
-    edges = source_edges + _call_edges(calls, call_nodes, executed_flags, target_index)
+    sp_edges = _provenance_edges(calls, call_nodes, segment_to_node)
+    edges = (
+        source_edges
+        + _call_edges(calls, call_nodes, executed_flags, target_index)
+        + sp_edges
+    )
     return AttackGraphModel(
         session_id=ordered[0].session_id if ordered else "",
         chain_ok=verify_chain(list(ordered)),
@@ -578,7 +633,8 @@ _STAT_LABELS: dict[str, str] = {
 
 _ARIA_LABEL = (
     "İçerik kaynağı, ajan, araç çağrısı ve hedef düğümleri; "
-    "kesikli kenar çağrının engellendiğini gösterir."
+    "uzun kesikli kenar çağrının engellendiğini, kısa kesikli mor kenar "
+    "kaynaktan çağrıya provenance akışını gösterir."
 )
 
 _MARKER_DEFS = "".join(
@@ -623,21 +679,29 @@ def _node_title(node: GraphNode, session_id: str) -> str:
 
 
 def _edge_svg(edge: GraphEdge, layout: GraphLayout) -> str:
-    """Kenarı düz doğru olarak çizir; stil karara göre sınıfla taşınır."""
+    """Kenarı düz doğru olarak çizir; stil karara göre sınıfla taşınır.
+
+    `sp` (provenance) kenarları taint rengini KISA kesikli taşır: karar
+    yollarından (düz) ve engellemeden (uzun kesikli) görsel olarak ayrılır;
+    eşleşme türü `<title>` tooltip'inde yaşar.
+    """
     source = layout.positions.get(edge.source)
     target = layout.positions.get(edge.target)
     if source is None or target is None:
         return ""  # konumsuz düğüm (savunmacı): kenar çizilmez
     x1, y1 = source.cx + source.width / 2, source.cy
     x2, y2 = target.cx - target.width / 2, target.cy
-    style = "taint" if edge.kind == "taint" else (edge.decision or "none")
+    style = "taint" if edge.kind in ("taint", "sp") else (edge.decision or "none")
     blocked = " blocked" if edge.blocked else ""
+    title = (
+        f"<title>{_svg_escape(edge.label)}</title>" if edge.label else ""
+    )
     return (
         f'<path class="edge kind-{edge.kind} {style}{blocked}" '
         f'd="M {x1:.1f} {y1:.1f} L {x2:.1f} {y2:.1f}" '
         f'marker-end="url(#{_MARKERS_BY_STYLE[style]})" '
         f'data-from="{_svg_escape(edge.source)}" '
-        f'data-to="{_svg_escape(edge.target)}"/>'
+        f'data-to="{_svg_escape(edge.target)}">{title}</path>'
     )
 
 
@@ -857,6 +921,7 @@ _TEMPLATE = """<!doctype html>
   .edge.approve { stroke: #b06000; } .edge.taint { stroke: #8e24aa; }
   .edge.none { stroke: #9aa0a6; }
   .edge.blocked { stroke-dasharray: 7 5; }
+  .edge.kind-sp { stroke-dasharray: 3 4; }
   .edge.hi { stroke-width: 3; }
   .edge.dim { opacity: .18; }
   .node { cursor: pointer; outline: none; }
