@@ -60,6 +60,7 @@ proxy/
   events.py        # ULID, hash-chain, JSONL
   server.py        # stdio köprüsü (python -m proxy.server ... -- <mcp server>)
   replay.py        # kaydedilmiş oturumu yeni politikayla yeniden değerlendir
+  provenance.py    # Katman B: exact + shingle provenance eşleştirici
 inspector/
   static.py        # araç tanımlarından declared capability çıkarımı
   probes.py        # şemadan deterministik normal + sınır probe'ları
@@ -71,6 +72,9 @@ inspector/
   run.py           # CLI (python -m inspector.run ...)
 docker/
   Dockerfile       # agentgate-sandbox imgesi (python:3.12-alpine + strace)
+benchmarks/
+  corpus.py latency.py determinism.py asr.py  # ölçüm koşucuları (python -m benchmarks)
+  inspect_corpus.py report.py                 # 10 sunuculuk ground-truth korpusu + rapor
 recordings/        # RecordingBackend için örnek davranış kayıtları
 tests/
   test_policy.py test_normalize.py test_schemas.py   # çekirdek sözleşmeler

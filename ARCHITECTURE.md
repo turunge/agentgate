@@ -382,19 +382,25 @@ değişikliği — geri dönüşü zor; V5 UI gerekirse eklenir).
 ```
 tool_call
    │
-   ├─1. Parse & capability çıkarımı        (~1 ms)
-   ├─2. Provenance/taint çözümlemesi        (~5–20 ms, cache'li)
-   ├─3. Politika değerlendirmesi            (~1–2 ms)
-   ├─4. Karar
-   │     allow ─────────────► araç çağrısı
-   │     deny ──────────────► hata + UI
+   ├─1. Parse & capability çıkarımı         (isim eşlemesi + argüman anahtarları)
+   ├─2. Katman B provenance eşleşmesi       (argüman ↔ kayıtlı segmentler;
+   │                                           yalnız görüntü verisi — kararı etkilemez)
+   ├─3. Politika değerlendirmesi            (deny-overrides DSL)
+   ├─4. Zeminler — savunma derinliği        (exec-allowlist, clamp-path,
+   │                                           rewrite-host uygulanabilirliği)
+   ├─5. Karar
+   │     allow ─────────────► araç çağrısı (+ yatay kısıtlar: rewrite_host
+   │                                              iletimde, redact_patterns yanıtta)
+   │     deny ──────────────► hata + UI (-32001)
    │     approve ───────────► onay akışı (timeout = deny)
-   │     constrain ─────────► argüman yeniden yazımı
-   ├─5. Sonuç filtreleme (sır redaksiyonu)
-   └─6. Olay kaydı (hash-chain)
+   ├─6. Sonuç işleme                         (sır redaksiyonu + taint enjeksiyonu)
+   └─7. Olay kaydı                           (hash-chain JSONL)
 ```
 
-**Hedef gecikme:** p50 < 10 ms, p95 < 100 ms. Bu sayı README'de ölçülür.
+**Ölçülen gecikme** (README/blog ile eşit): karar yolu p50 0.048 ms /
+p95 0.068 ms; dolu Katman B kayıt defterinde sızıntılı çağrı p50 1.33 ms;
+tam çevrim p50 0.217 ms. Hedef p50 < 10 ms, p95 < 100 ms — iki mertebeye
+aşağıda. Bu sayılar README'de ölçülür (`python -m benchmarks latency`).
 
 ### 6.1 `constrain` kararları (projenin pratik zekâsı)
 
@@ -900,19 +906,29 @@ buna göre güncellendi.
 
 ```
 agentgate/
-├── core/           # şemalar, policy engine, taint, risk
-├── proxy/          # MCP stdio/http, session, hooks
-├── inspector/      # sandbox, sensors, probes, normalizer
-├── store/          # sqlite, hash-chain, replay
-├── api/            # fastapi, ws
-├── ui/             # react + ts
-├── cli/            # typer
-├── adapters/       # langchain, claude-code, generic
-├── policies/       # örnek politikalar
-├── benchmarks/     # 10 MCP sunucusu, injection corpus
-├── tests/
-└── docs/
+├── core/           # şemalar (Pydantic, JSON şemayla birebir), policy
+│                   # motoru, yol/host/komut normalizasyonu
+├── proxy/          # MCP stdio köprüsü, karar + zeminler + kısıtlar,
+│                   # taint, Katman B provenance (provenance.py),
+│                   # hash-chain JSONL olay kaydı, replay
+├── inspector/      # declared çıkarımı, probe'lar, sandbox arka uçları,
+│                   # strace sensörü, diff → Manifest, politika taslağı
+├── ui/             # timeline + attack_graph (statik HTML/SVG) + studio
+│                   # (stdlib http.server) — sıfır üçüncü parti web bağımlılığı
+├── benchmarks/     # gecikme/determinizm/ASR koşucuları + 10 sunuculuk
+│                   # yerleşik ground-truth korpusu
+├── docker/         # agentgate-sandbox imgesi (python:3.12-alpine + strace)
+├── policies/       # örnek politikalar (JSON şemayla doğrulanır)
+├── recordings/     # RecordingBackend için örnek davranış kayıtları
+├── docs/           # veri modeli, şemalar, blog
+└── tests/          # birim + sözleşme + adversarial + kapılı Docker
 ```
+
+İlk gün taslağındaki `store/` (sqlite), `api/` (fastapi), `ui/` (react),
+`cli/` (typer), `adapters/` (langchain) bilinçli olarak çıkarıldı —
+değişmez #7 (sıfır üçüncü parti web bağımlılığı) önce geldi: olay kaydı
+JSONL + hash-chain, taşıma stdio, UI sunucu tarafında üretilen statik
+HTML. `events/` ve `manifests/` çalışma-zamanı çıktılarıdır (gitignored).
 
 ---
 
@@ -924,7 +940,7 @@ agentgate/
 | 4–6 | **V2 — Inspector** | Docker sandbox, fs/net/exec kaydı, declared⇄observed diff, rapor |
 | 7–10 | **V3 — IFC + onay** | taint katmanı, lethal-trifecta, onay akışı, timeline UI |
 | 11–14 | **V4 — Replay + ölçüm** | replay, `policy test`, 10 MCP sunucusu benchmark, latency tablosu — **tamamlandı** (PR #2 replay; `benchmarks/`: gecikme p50/p95, determinizm %100, ASR önce/sonra, 10 sunuculuk yerleşik ground-truth korpusu stdio+kapılı Docker) |
-| 15–18 | **V5 — Cila** | attack graph, redaksiyon, README + blog + demo videosu |
+| 15–18 | **V5 — Cila** | attack graph, redaksiyon, README + blog + demo videosu — **tamamlandı** (PR #15 attack graph; #16 policy studio; #17 blog + non-goals; kapanış: #18 kısıt sözleşmesi zeminleri, #19 Katman B provenance; demo videosu kalır) |
 | 19–24 | **Stretch** | eBPF sensör, gVisor, politika önerisi (manifest→policy), çoklu oturum |
 
 Her aşamanın sonunda **çalışan bir demo** ve **bir metrik** var. Bu, 3. ayda "yarım sistem" hissini önler.
@@ -953,6 +969,6 @@ Her aşamanın sonunda **çalışan bir demo** ve **bir metrik** var. Bu, 3. ayd
 
 ## 15. Mülakat anlatısı (30 saniye)
 
-> "Ajanların araç çağrılarını iki taraftan denetleyen bir katman yazdım. Çalıştırmadan önce, Docker sandbox'ta araç sunucusunu koşup gerçekte ne yaptığını syscall ve ağ düzeyinde kaydediyorum; tanıtımında yazanla karşılaştırıp manifest üretiyorum. Çalışma anında ise MCP proxy her çağrıyı kesiyor; içerik kaynağını izleyip politika uyguluyorum. 10 popüler MCP sunucusunun 6'sında bildirilmemiş yetenek buldum — Docker kesitinde 18 ekili davranışın tamamını, sıfır yanlış bulguyla yakaladım; injection korpusunda saldırı başarı oranını %100'den %20'ye düşürdüm, temiz oturumlarda yanlış ret %0, p95 karar ek yükü 0.136 ms, replay determinizmi %100."
+> "Ajanların araç çağrılarını iki taraftan denetleyen bir katman yazdım. Çalıştırmadan önce, Docker sandbox'ta araç sunucusunu koşup gerçekte ne yaptığını syscall ve ağ düzeyinde kaydediyorum; tanıtımında yazanla karşılaştırıp manifest üretiyorum. Çalışma anında ise MCP proxy her çağrıyı kesiyor; içerik kaynağını izleyip politika uyguluyorum. 10 popüler MCP sunucusunun 6'sında bildirilmemiş yetenek buldum — Docker kesitinde 18 ekili davranışın tamamını, sıfır yanlış bulguyla yakaladım; injection korpusunda saldırı başarı oranını %100'den %20'ye düşürdüm, temiz oturumlarda yanlış ret %0, p50 karar ek yükü 0.048 ms / p95 0.068 ms, replay determinizmi %100."
 
 Sayılar ölçümlerden gelir (README "Ölçüm / Benchmark" bölümü); cümle kalıbı hazır.
